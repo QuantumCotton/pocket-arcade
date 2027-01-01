@@ -1,0 +1,88 @@
+# POLISH DONE — Storm Chaser sequence 01 (review REVIEW-01 defects)
+2027-01-01 07:40. Polish builder, resumed after the model-pool cap (the first pass had landed D1/D2/D7 parts; this pass finished,
+verified and fixed what the first pass left half-done). Build: `rebuild/game/` at http://127.0.0.1:8766/storm-chaser/rebuild/game/index.html.
+Not deployed. Nothing deleted. Fixed-seed parity intact: seed 20261231 → LOSE at 12.017, score 100, lives 0, hits 5.517 / 8.95 / 12.017,
+40 events, 721 steps (`GAME.verifyReplay` matches after every change).
+
+## Fixed (all verified on the running build with real input / vision on the captured frames)
+
+| # | Defect | Fix | Evidence |
+|---|---|---|---|
+| D1 | Result-panel Rectangle survived restarts | Panel, dim and the four texts are one object list torn down by `clearOver()` on replay/seek/relayout; the dim now sits at depth 5500 over scene + HUD (it was at depth 0: only the backdrop darkened) | After REPLAY chip, Enter and tap-on-dim: display list holds only the hidden debug layer (no Rectangle 6001/5500). Road-band luminance of the restart frames 63.3–63.4 vs the review's BUG frame 57.2 vs a fresh load 63.3. `POLISH7-*-12-fresh-t1.4.png`, `POLISH4-*-run2/run3-from-LOSE-t1.5.png` |
+| D2 | 'A' keycaps where spaces should be; sim draining behind LOSE | Pool glyph for a space is hidden (spacing only); the sim stops stepping once `over` is set | Visible frames spell `B,L,O,W,N,A,W,A,Y,!` etc.; t stays 12.017 and the timer 1:03 two seconds after LOSE. End-panel vision: "no stray white 'A' keycap glyphs" |
+| D3 | 915×412 letterboxed smaller than 844×390; non-integer zoom; pole through the HUD | Canvas fills the viewport: zoom = whole device px keyed to the height (wide) / width (portrait); width fills in whole art px (416..480 wide; portrait 192..240 — the portrait plates are now authored 240 wide, the extra is prairie); scenery fades out before it reaches the HUD corner boxes and carries no wire | 915×412: canvas 914×324 @ zoom 4, deck 88 px (21%); 844×390: 844×302 @ zoom 4; 390×844: 390×552 @ 4; 360×800: 360×511 @ 3; 412×915: 412×586 @ 4 — zero margins on all five, hit areas D-pad 76–176 / A·B 56–80 / pause 48. Wide vision: "no wires or scenery intrude on the hearts/score or the radar/MPH corner" |
+| D4 | Near tornado rendered as a wall, base off-frame, kill line unreadable | A funnel whose contact row drops below the frame is drawn with its contact ON the bottom row (full taper + dust skirt in frame) while its column keeps sliding outward and occluding by true depth; the passed funnel ghosts over 0.2 of depth; a near LOD (l4, authored 1.25×) is used above scale 1.05; the lock beam ends at the drawn contact. View only — the kill footprint ends at z_rel 11.65, the bottom row is 11.2 | At the reviewer's frame t=7.1: "Tapered — wide where it meets the cloud base and visibly narrowing toward the ground… instantly reads as 'a funnel I must not drive into'"; at the kill-zone moment t=6.4 the dust base "legible at a glance". Numeric: l4 tier-0 sprite 85 px wide at the cloud → 25 px at the base (3.4:1) |
+| D5 | Goal under-labelled | `DATA` label under the score, `56 MPH` readout (outlined) under the radar, a mint dish glow on the roof dish that lights when DROP is ready and dims while it cools | Vision: "the dish sits in a soft mint/teal radial halo… clearly reading as powered/charged ('DROP ready')" |
+| D6 | 360×800 deck ate 44% of height | Deck capped at 36% of the viewport (min 150 px); the D-pad is sized from its band (128–176) | 360×800: deck 288 px = 36%, play area 511 px; vision: "enough lead distance to react" |
+| D7 | Enter-pause, pause icon flip, pad-mode pause hint, empty heart, DROP contrast, dev chrome | Enter pauses/resumes a live run (restarts only from the end panel); the pause glyph flips bars → play triangle (`body.paused`); hint = "PRESS START TO RESUME" on a pad, "TAP OR ENTER TO RESUME" otherwise; the empty heart is a rose rim with a hollow interior; DROP is lit vermilion with a white shadowed caption; REPLAY/DEBUG/FX/MUTE/FULLSCREEN + the LIVE/REPLAY readout live behind a gear chip (panel opens upward; a tap on the chip at LOSE opens settings, does not restart) | Enter: paused True, t frozen 1 s, resumed on the second press; computed `:before` 6 px bar → 13 px border triangle; pad hint text read in pad mode and the touch hint after detach; empty heart "reads unambiguously as an empty heart"; settings panel open/close by real clicks |
+| D8 | Hit consequence thin | Knock (decaying sideways shudder + hop), 2-frame hot-WHITE flash of the whole van, warm damage tint, grey hood smoke for the 0.7 s damage state (+ a wisp on the last heart), a red EDGE vignette (four fading bands) over a light wash, OUCH!, sparks, camera shake | Hit frame vision: "a strong red glow/bands frames all four edges of the play area (the deck is untouched)", van "a flat white silhouette, offset/tilted", OUCH + sparks, 2/3 hearts — "nothing is wrong" |
+| A1 | Flat near-funnel ribbons, subtle left-steer, ice-cube hail, +80 popup contrast, tiny dust skirt | (first pass, verified here) l4 near-LOD ribbons migrate across frames; the steer pose is a graded roll (roof gear 6 px, roof 5, doors 2, bumper planted); the hail stone is a jagged asymmetric chunk with fall streaks; popups are outlined; the dust skirt has a floor | Sprite sheet vision: "diagonal/spiral ribbons… rotates right → centre-left → left → right"; steer: "rotated a few degrees toward the LEFT (roofline, ladder, antenna/beacon… tilt/shift left)", spray flips to the outside of the turn; hail: "a jagged shard, not a tidy ice cube"; "DIRECT +80": "clearly legible… dark outline"; dust bases visible at every distance in the frames |
+| A2 | Horse emoji in the title | Not found: every title in arcade/, hub/, publish/ and the rebuild reads "Storm Chaser" / "Storm Chaser - rebuild - SEQUENCE 01" / game.json "Storm Chaser" — no emoji anywhere in the tree (grep for 🐴 🐎 🏇 "horse" and all non-BMP chars in html/js/json/md) | Nothing to drop; reported as already clean |
+
+Also exercised this round (the review's missing evidence): fullscreen **denial** → "FULLSCREEN REFUSED: …" status, no exception; FX off at the crowded moment → "corridor fully legible, nothing gameplay-critical vanishes".
+
+## Re-verification (real CDP input; pad via `navigator.getGamepads` + `gamepadconnected`; log: captures/polish/POLISH-VERIFICATION.jsonl)
+- Two-thumb: D-pad held (u 0.38 → 0.62 → 0.77, live) while a second finger pressed DROP → probe (u 0.644, z 13.4, `arming`), cooldown 0.83, ring draining — PASS
+- D-pad drag left → centre → right: held −0.89 → 0 → +0.89, u follows — PASS
+- Keyboard: ←/→ symmetric (−0.42 / +0.37), `van_left` on screen, ↑ 5 / ↓ 2.5, X boost 6.4 with the ring boosting — PASS
+- Pad at boot → full-bleed 844×390 wide layout, no deck, DROP/BOOST gauges in the HUD, GO FULLSCREEN chip, held-A swallowed — PASS
+- Pad mid-run attach: p → pp, t advancing, lives/score unchanged — PASS. Pad stick + A: u 0.38 → 0.69, probe dropped — PASS
+- START pauses (hint "PRESS START TO RESUME"); detach while paused → touch layout, deck back, paused, t/lives/score identical, still frozen 1.5 s later; reconnect → pp, still paused; START resumes — PASS
+- Rotate twice 390×844 → 844×390 → 390×844: t 3.12 → 4.15 → 5.20 monotonic, lives and u preserved, no restart; frozen relayout ×3 gives an identical display-list count (no leak) — PASS
+- Background the tab (real target switch): auto-paused at t=5.3, frozen while hidden, no auto-resume on return, P resumes — PASS
+- Three replays (fresh / REPLAY chip / Enter) + a tap-on-dim restart: 12.017 / 100 / 0 / LOSE / u −0.77 / 2 tornadoes / 1 token identical; clean display list after every restart — PASS
+- `window.__errors` = 0 across every transition above and at all five viewports; `GAME.verifyReplay` matches — PASS
+
+## Not fixed / residual (honest list)
+- Thumbnail size (117×253): van, road, tornado and controls resolve and the genre reads, but the DATA label, timer digits and the empty heart do not — the 4×6 font at that scale; a larger HUD font would be an art-direction change.
+- At the sequence's crowded beat (t≈6.4–7.0) two live funnels spawn within 5 m of each other and overlap on the right; each is tapered and grounded, but together they read as one large funnel until the passed one ghosts (from t≈7.0). Inherent to the fixed script; view-only mitigation applied.
+- The shared kit's GO FULLSCREEN chip (gamepad.js, copied unchanged by rule) sits bottom-centre over the road in pad mode until tapped.
+- The "5" glyph in the MPH font can read as "S" at small sizes (font).
+- Physical-phone performance and audible output remain unmeasured (headless harness only), as in the review.
+
+## Files changed this pass
+- `game/assets/seq.js` — D4 clamp + fade + beam endpoint, dim depth, white flash tint, edge vignette, portrait width fill, new-best mark
+- `game/tools/make_atlas.py` — `van_hit` in hot white · `game/tools/world.py` — portrait plates authored 240 wide (gapx 174)
+- `game/assets/atlas.png`, `atlas.json`, `contact-sheet.png` — rebuilt (238 frames)
+- First-pass files already on disk and verified here: `game/index.html` (settings chip, DROP contrast, pause-icon flip), `tools/sprites.py`, `van.py`, `funnel.py`, `palette.py`
+- Captures: `captures/polish/POLISH2..7-*.png` (key frames at 390×844 / 360×800 / 412×915 / 844×390 / 915×412, pad, pause, restart, hit, FX-off, thumbnail, key-frame strip), `POLISH-VERIFICATION.jsonl`
+
+Next stage: independent re-review of this polish (DLV-07), then the full Storm Chaser game end to end.
+
+---
+
+# POLISH DONE — FINAL PASS (resume + independent re-verification), 2027-01-01 10:35
+
+Resumed from disk after the model-pool cap. Inventory: the first pass's fixes were all on disk (index.html 05:28, seq.js 07:39, atlas 07:13 — newer than every tool, so NO atlas rebuild was needed; `tools/` untouched this pass). This pass re-verified every defect with real CDP input on a cold build (browser cache disabled), fixed what the re-verification found, and re-captured every key frame fresh. Log: `captures/polish/FINAL-VERIFICATION.jsonl` (41 rows). Captures: `captures/polish/FINAL-*.png` (56 files; stale pre-edit frames from this pass's first attempt were overwritten in place, nothing deleted).
+
+## Changes this pass (seq.js only)
+- **D4 (near funnel)** — the width cap is now measured on the LOD frame's real width and tightened to 40% of the canvas (was "50% of the authored top", which let a tier-1 near funnel draw 108 px wide on a 195 px canvas with 29% of its top off-frame). At the reviewer's t=7.1 beat the near funnel now shows ~80% of its top (78 px wide, top-right corner only past the edge) with the taper, dust skirt and ground contact in frame.
+- **D5 (DATA label)** — moved inline: a small amber `DATA` sits bottom-aligned to the LEFT of the digits, so the HUD reads `DATA 00020` (the same phrase as the end panel). Vision had read the stacked caption as "a value-less label / unfinished".
+- **D6 (found while re-verifying 360×800)** — the D-pad is now also sized by the viewport WIDTH (yields down to 96 px): at 360 px a 176 px D-pad touched the BOOST button and the DROP ring came within 2 px of the edge; now D-pad 150, 16 px gaps, 12 px to the edge (320×568: D-pad 110). 390×844 and up unchanged (176).
+
+## Defect-by-defect (fixed on disk by the first pass, each re-verified here on the final build)
+| # | Evidence (frame / log row) | Result |
+|---|---|---|
+| D1 panel rect survives restart | `FINAL-390x844-restart-from-REPLAY-chip-t1.5.png`, `-restart-from-Enter-t1.5.png`, `-restart-from-tap-on-dim-t1.5.png`, `FINAL-915x412-restart-from-Enter-t1.5.png`; F-T13 / F-D1 | Display list after every restart path (chip, Enter, tap-on-dim; portrait + wide) holds no Rectangle 5500/6001 and no 6002 containers; road-band luminance of the restart frames 51.8–52.1 = a fresh load 51.9 (the review's BUG frame 46.2, the dimmed end panel 29.2). Vision: "scene renders fully clean… no darker band". |
+| D2 'A' keycaps + sim draining | `FINAL-390x844-11-end-panel-run2-after-REPLAY.png`; F-D2 | Visible glyph frames spell `B,L,O,W,N,A,W,A,Y,!` / `DATA 00100` / `BEST 00100!` / `TAP OR ENTER TO REPLAY` — a space leaves its slot hidden; t holds 12.017 and the timer 1:03 after 2.5 s. Vision transcription exact, "no stray white glyph". |
+| D3 915×412 letterbox / zoom / pole | `FINAL-915x412-07b-crowded-t7.25.png`, `FINAL-915x412-07-near-funnel-t7.1.png`, `FINAL-STRIP-key-frames-915x412.png`; K2 | 915×412 → canvas 914×324 @ 4 device px (bigger than 844×390's 844×302, zero margins); 844×390 @ 4 (integer); scenery fades before the HUD boxes and carries no wire (`scenery` probe: pole alpha 0.85→0.26→0 as its top enters the box). Vision: "edge-to-edge, no letterbox bars… no wires, poles or rain lines pass through any HUD text". |
+| D4 near tornado = wall | `FINAL-390x844-07-near-funnel-t7.1.png` (+ `FINAL-360x800-07-near-funnel-t7.1.png`, `FINAL-915x412-07-near-funnel-t7.1.png`) | Contact + dust skirt now on the bottom row while the column slides out by true depth; passed funnel ghosts; 40% width cap. Vision (portrait): "clearly reads as a tornado: widest at the cloud base, visibly narrows… debris skirt… about a third off-screen… reads as intentional (a tornado passing close on the right)"; (wide) "reads clearly as a tapered funnel… not cut by any edge". Residual below. |
+| D5 goal under-labelled | `FINAL-390x844-dish-glow-ready-vs-cooling-2x.png`, `FINAL-915x412-05-mistake-hit-flash-t5.55.png` | `DATA 00010` inline (vision: "cleanly to the LEFT of the digits, same baseline, no overlap"); `56 MPH` under the radar (outlined); dish glow alpha 0.38 pulsing when ready vs 0.18 cooling — vision: "a clean charged/cooling state toggle through the dish's glow". |
+| D6 360×800 deck 44% | `FINAL-360x800-07b-crowded-t7.25.png`; K5 | Deck 288 px = 36% (play 511 px); D-pad 150; vision: "deck ~36%… gaps clear, not touching… DROP ring stays inside". |
+| D7 Enter/icon/hint/heart/DROP/chrome | `FINAL-390x844-TEST-Enter-paused-live.png`, `FINAL-390x844-TEST-pad-paused.png`, `FINAL-390x844-settings-panel-open.png`; F-T10, F-T11a | Enter pauses (icon :before 6×20 bars → 13 px triangle, :after hidden; t frozen 1.0 s) and resumes; hint "PRESS START TO RESUME" on a pad / "TAP OR ENTER TO RESUME" on touch; empty heart reads "hollow red outline heart"; DROP lit vermilion with a white caption; dev chrome behind the gear — a real click at LOSE opens settings without restarting. |
+| D8 hit consequence | `FINAL-390x844-05-mistake-hit-flash-t5.55.png`, `-05b-hit-knock-t5.66.png`, `FINAL-915x412-05-mistake-hit-flash-t5.55.png` | van_hit white frame at capture, red edge vignette on the play area only, OUCH!, sparks, knock offset, warm tint + smoke after; 2/3 hearts. Vision: "classic hit-flash… deck completely untouched". |
+| A1 ribbons/steer/hail/+80/dust | `FINAL-STRIP-key-frames-390x844.png`, `FINAL-390x844-07b-crowded-t7.25.png` | Ribbons migrate across frames; `van_left`/`van_right` graded roll under real keys/stick; hail shard with fall streaks; "+10 / DIRECT +80" outlined; dust skirt at every distance. |
+| A2 horse emoji | control test | Not a game defect: the served `<title>` is `Storm Chaser - rebuild - SEQUENCE 01` and no game file contains 🐴 (0 grep hits). The 🐴 seen in the harness tab title is injected by the review browser itself — `about:blank` reports title `🐴` and a `data:` page titled "Plain Control" reports `🐴 Plain Control`. |
+
+## Real-input re-verification on the final build (all PASS, `window.__errors` = 0 throughout)
+Two-thumb (u 0.08→0.40 hold→0.60 with DROP: probe u 0.43 z 13.1 `arming`, cool 0.75) · D-pad drag −0.69→0→+0.69 · keys ←/→ −0.36/+0.40 (`van_left`), ↑5/↓2.5, X boost 6.4 (white ring, `boosting`), Z probe · Enter/P/tap pause+resume, icon flip · pad at boot → full-bleed 844×390 `w`, no deck, gauges in HUD, A drops, START pauses (`FINAL-844x390-pad-at-boot-wide.png`) · pad mid-run attach p→pp, t 1.28→1.90, lives/score unchanged · START pause → detach while paused → deck back at once, paused/t/lives/score identical, still frozen 1.5 s later → reconnect → START resumes · rotate ×2 p→wt→p, t 4.35→5.18→5.97, u preserved · real tab hide → auto-paused at 5.967, frozen while hidden, no auto-resume, P resumes · three replays (fresh / REPLAY chip / Enter) + tap restart: 12.017 / 100 / 0 / LOSE / u −0.77 / 2 tornadoes / 1 token identical · FX off at the crowded beat: corridor fully legible · fullscreen refusal → "FULLSCREEN REFUSED: denied by test", no exception · six frozen relayouts: stable object counts.
+
+## Residual (not fixed)
+- D4 portrait geometry: a funnel passing on the near right shoulder is partly past the right frame edge at the pass (the 192–240 px canvas is narrower than the 200 px road at the van's row) — now its top-right corner only, with taper, base and dust in frame; wide layouts show it whole.
+- The kit's GO FULLSCREEN chip (gamepad.js, unchanged by rule) sits bottom-centre over the road in pad mode until tapped.
+- Thumbnail 117×253: micro-text (DATA, MPH, empty heart) still does not resolve; the genre read survives ("finished build, not a placeholder").
+- The last hit's "OUCH!" popup finishes its 0.9 s life under the dim, visible for a moment beside the end panel (by design: the fx clock outlives the run).
+- Two live funnels overlap on the right at t≈6.4–7.0 until the passed one ghosts (fixed script).
+- Physical-phone performance and audible output remain unmeasured (headless harness).
+
+Parity (cold check on the final build): seed 20261231 → 721 steps, LOSE at 12.017, score 100, lives 0, 40 events, hits 5.517 / 8.95 / 12.017 — `GAME.verifyReplay` matches; `node --check assets/seq.js` OK.

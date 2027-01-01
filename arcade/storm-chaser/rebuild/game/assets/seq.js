@@ -18,51 +18,66 @@
   // ART-SPEC section 1 grids. The pixel scale per sim unit is the SAME in every layout (1 u = 100 px at the rest row), so
   // the van is 48x52 at the rest row everywhere; horizon 37% and tires 81% of the play area. Wide art is authored at 480 px
   // (the widest viewport before letterboxing) and cropped centred; the extra width is prairie, never a stretched road.
+  //
+  // POLISH (review D3/D6): the canvas FILLS the viewport.  The zoom is whole device pixels per art px, set by the width in
+  // portrait and by the height in wide.  Whatever height is left after the composition (and, in portrait touch, after the deck,
+  // which is capped at 36% of the viewport) goes to the sky (35%, capped) and the near ground - so the bigger phone never
+  // letterboxes the game smaller than the narrower one, and the deck never eats 44% of the screen.
   var BASE = {
-    p:  { W: 192, H: 276, horizon: 102, roadH: 122, rhw1: 100, artW: 192, gapx: 150 },             // portrait touch: play 192x276, DOM deck below
-    pp: { W: 192, H: 336, horizon: 120, roadH: 122, rhw1: 100, artW: 192, gapx: 150 },             // portrait with a pad: the full 192x336, no deck (horizon +18)
+    p:  { W: 192, H: 276, horizon: 102, roadH: 122, rhw1: 100, artW: 240, gapx: 174 },             // portrait touch: play 192..240 x 276, DOM deck below
+    pp: { W: 192, H: 336, horizon: 120, roadH: 122, rhw1: 100, artW: 240, gapx: 174 },             // portrait with a pad: the full 192..240 x 336, no deck (horizon +18)
     w:  { W: 416, H: 192, horizon: 71,  roadH: 85,  rhw1: 100, artW: 480, gapx: 374 },             // wide controller: 416..480 x 192, no deck
-    wt: { W: 416, H: 148, horizon: 55,  roadH: 65,  rhw1: 100, artW: 480, gapx: 374, deckArt: 44 }  // wide touch fallback: play 416..480 x 148 + a 44 px deck band
+    wt: { W: 416, H: 148, horizon: 55,  roadH: 65,  rhw1: 100, artW: 480, gapx: 374, deckArt: 44 }  // wide touch: play 416..480 x 148 + a 44 px deck band
   };
-  var TOOLBAR_H = 30, DECK_MIN = 150, WIDE_MAX_W = 480;
+  var TOOLBAR_H = 0, DECK_MIN = 150, DECK_MAX_FRAC = 0.36, WIDE_MIN_W = 416, WIDE_MAX_W = 480, SKY_SHARE = 0.35, SKY_EXTRA_MAX = 36;
   function computeLayout(mode, vw, vh, dpr){
     dpr = dpr || 1;
-    var pad = mode === 'pad';
+    var isPad = mode === 'pad';
     var landscape = vw > vh;
-    var key = pad ? (landscape ? 'w' : 'pp') : (landscape ? 'wt' : 'p');
+    var key = isPad ? (landscape ? 'w' : 'pp') : (landscape ? 'wt' : 'p');
     var B = BASE[key];
-    var L = { mode: mode, pad: pad, landscape: landscape, key: key, W: B.W, H: B.H, horizon: B.horizon, roadH: B.roadH, rhw1: B.rhw1,
-      dBottom: (B.H - B.horizon) / B.roadH, funnelK: B.roadH / 122, vw: vw, vh: vh, dpr: dpr, deck: 'none' };
-    var availW = vw, availH = vh;
-    if (key === 'p' || key === 'wt'){ L.deck = 'below'; }
-    // the play area's height is what is left once the deck (150 CSS px min, or the 44-art-px band) and the toolbar have theirs
-    if (key === 'p') availH = vh - DECK_MIN - TOOLBAR_H;
-    if (key === 'wt') availH = vh - B.deckArt * (vh / BASE.w.H) - TOOLBAR_H;     // the band is 44 art px at roughly the full-height zoom
-    // the zoom is set by the HEIGHT (the composition's fractions), in whole device pixels per art pixel -> no shimmer
-    var z = Math.floor(Math.min(availW / B.W, availH / B.H) * dpr);
-    if (key === 'wt'){                                         // the wide touch fallback may use half device pixels so the frame fills its width
-      var zh = Math.floor(Math.min(availW / B.W, availH / B.H) * dpr * 2) / 2;
-      if (zh > z && Math.floor(vw * dpr / zh) <= WIDE_MAX_W + 4) z = zh;
+    var Wd = Math.round(vw * dpr), Hd = Math.round(vh * dpr);
+    var L = { mode: mode, pad: isPad, landscape: landscape, key: key, W: B.W, H: B.H, horizon: B.horizon, roadH: B.roadH, rhw1: B.rhw1,
+      dBottom: (B.H - B.horizon) / B.roadH, funnelK: B.roadH / 122, vw: vw, vh: vh, dpr: dpr, deck: 'none', deckArt: B.deckArt || 0, deckH: null,
+      extraSky: 0, extraGround: 0 };
+    var z, extra;
+    if (key === 'p' || key === 'pp'){
+      // portrait: the composition is width-locked (192 art px), but the play area plus the minimum deck must still fit the height
+      z = Math.max(1, Math.min(Math.floor(Wd / B.W), Math.floor((Hd - (key === 'p' ? DECK_MIN * dpr : 0)) / B.H)));
+      var cssZ = z / dpr;
+      var availArt = Hd / z;                                        // art rows the viewport can show
+      var deckArt = 0;
+      if (key === 'p'){
+        var deckCss = clamp(vh - B.H * cssZ, DECK_MIN, Math.min(Math.round(DECK_MAX_FRAC * vh), vh - B.H * cssZ));
+        L.deck = 'below'; L.deckH = deckCss; deckArt = deckCss / cssZ;
+      }
+      extra = Math.max(0, Math.floor(availArt - B.H - deckArt));
+      L.extraSky = Math.min(SKY_EXTRA_MAX, Math.round(extra * SKY_SHARE));
+      L.extraGround = extra - L.extraSky;
+      L.H = B.H + extra; L.horizon = B.horizon + L.extraSky;
+      // POLISH (D3/D6): the width fills the device in whole art px (the zoom is still keyed to the 192 design width, so the
+      // game never shrinks); up to the authored 240, and the extra is prairie - the road stays 100 px per u
+      L.W = clamp(Math.floor(Wd / z), B.W, B.artW);
+    } else {
+      // wide: 192 art rows carry the play area and (touch) the 44 px band; the width fills the device in art px
+      z = Math.max(1, Math.min(Math.floor(Hd / 192), Math.floor(Wd / WIDE_MIN_W)));
+      L.extraSky = Math.max(0, Math.floor((Hd - 192 * z) / z));
+      L.H = B.H + L.extraSky; L.horizon = B.horizon + L.extraSky;
+      if (key === 'wt'){ L.deck = 'below'; L.deckH = Math.round(B.deckArt * z / dpr); }
+      L.W = clamp(Math.floor(Wd / z), WIDE_MIN_W, WIDE_MAX_W);
     }
-    z = Math.max(1, z);
     L.zoomDev = z; L.zoom = z / dpr;
-    L.deckArt = B.deckArt || 0;
-    if (L.deck === 'below' && !B.deckArt){ L.deckH = Math.max(DECK_MIN, vh - Math.round(B.H * L.zoom) - TOOLBAR_H); }
-    if (L.deck === 'below' && B.deckArt){ L.deckH = Math.round(B.deckArt * L.zoom); L.deckH = Math.max(L.deckH, 64); }
-    // wide: the extra viewport width is prairie, up to 480 art px; wider than that letterboxes and centres
-    if (landscape){
-      var wArt = Math.min(WIDE_MAX_W, Math.floor(vw * dpr / z));
-      L.W = Math.max(B.W, wArt);
-    }
-    L.gapx = B.gapx - Math.floor((B.artW - L.W) / 2);     // the key light's screen column after the centred crop
-    L.canvasW = Math.round(L.W * L.zoom); L.canvasH = Math.round(B.H * L.zoom);
-    if (L.key === 'wt'){ L.W = Math.min(WIDE_MAX_W, Math.floor(vw * L.zoom)); L.canvasW = Math.round(L.W * L.zoom); L.gapx = B.gapx - Math.floor((B.artW - L.W) / 2); }
+    L.canvasW = Math.round(L.W * z / dpr); L.canvasH = Math.round(L.H * z / dpr);
+    L.gapx = B.gapx - Math.floor((B.artW - L.W) / 2);             // the key light's screen column after the centred crop
+    L.dBottom = (L.H - L.horizon) / L.roadH;
     return L;
   }
   // The camera is road-locked (the chosen sketch: the road centre stays at W/2, the van slides across it).  Only when the van
-  // reaches the outer quarter of the road does the camera pan softly (view-only) so the 48 px van never clips the edge.
+  // reaches the outer edge of its lane does the camera pan softly (view-only) so the 48 px van never clips the frame edge.
+  // POLISH (D4): the pan starts at |u| 0.70 (was 0.5) - the van cannot exceed 0.77, so it still stays whole, and a tornado
+  // passing on the far side is no longer pushed out of the frame by the pan while it is still a threat
   var CAM = { u: 0 };
-  function camTarget(u){ var a = Math.abs(u); return Math.sign(u) * Math.max(0, a - 0.5) * 0.9; }
+  function camTarget(u){ var a = Math.abs(u); return Math.sign(u) * Math.max(0, a - 0.70) * 0.75; }
   function proj(L, u, d){ return { x: L.W / 2 + (u - CAM.u) * L.rhw1 * d, y: L.horizon + d * L.roadH, s: clamp(d, 0.05, 1.15) }; }
   function zToD(zrel){ return ZC / Math.max(0.5, zrel); }
 
@@ -82,14 +97,14 @@
     if (color !== undefined && color !== null) this.color = color;
     var need = str.length, i;
     while (this.pool.length < need){
-      var img = this.scene.add.image(0, 0, 'atlas', 'f_A');
+      var img = this.scene.add.image(0, 0, 'atlas', 'f_.').setVisible(false);   // POLISH (D2): pool images start hidden; a space leaves its slot hidden
       this.pool.push(img); this.c.add(img);
     }
-    for (i = 0; i < this.pool.length; i++) this.pool[i].setVisible(i < need);
+    for (i = 0; i < this.pool.length; i++) this.pool[i].setVisible(i < need && str[i] !== ' ');
     var x = 0;
     for (i = 0; i < need; i++){
       var ch = str[i];
-      if (ch === ' '){ x += 3 * this.scale; continue; }
+      if (ch === ' '){ x += 3 * this.scale; continue; }                 // a space is blank spacing (3 px at scale 1), never a keycap
       var key = 'f_' + ch;
       if (!this.scene.textures.get('atlas').has(key)) key = 'f_?';
       var im = this.pool[i];
@@ -105,10 +120,27 @@
   BmText.prototype.place = function (){
     var ox = this.align === 'center' ? -this.w / 2 : this.align === 'right' ? -this.w : 0;
     this.c.setPosition(Math.round(this.x + ox), Math.round(this.y));
+    this.syncOutline();
   };
   BmText.prototype.setAlign = function (a){ this.align = a; this.place(); return this; };
   BmText.prototype.setColor = function (c){ this.color = c; for (var i = 0; i < this.pool.length; i++) this.pool[i].setTint(c); return this; };
-  BmText.prototype.destroy = function (){ this.c.destroy(); };
+  // POLISH (A1/D5): a 1 px dark OUTLINE (four shadow copies) so a label reads over a funnel, a cloud band or a road
+  BmText.prototype.setOutline = function (color){
+    if (!this.ol){
+      this.ol = []; var offs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+      for (var i = 0; i < offs.length; i++){ var o = new BmText(this.scene, 0, 0, this.str, this.scale, color || 0x0f0d18, this.c.depth - 1); o.dx = offs[i][0]; o.dy = offs[i][1]; o.align = this.align; this.ol.push(o); }
+    }
+    this.syncOutline(); return this;
+  };
+  BmText.prototype.syncOutline = function (){
+    if (!this.ol) return;
+    for (var i = 0; i < this.ol.length; i++){
+      var o = this.ol[i];
+      if (o.str !== this.str) o.set(this.str);
+      o.align = this.align; o.c.setPosition(this.c.x + o.dx, this.c.y + o.dy); o.c.setVisible(this.c.visible); o.c.setAlpha(this.c.alpha);
+    }
+  };
+  BmText.prototype.destroy = function (){ if (this.ol){ for (var i = 0; i < this.ol.length; i++) this.ol[i].c.destroy(); this.ol = null; } this.c.destroy(); };
 
   // ---------------------------------------------------------------- the scene
   var errors = [];
@@ -129,7 +161,7 @@
     var self = this;
     this.hi = 0; try { this.hi = parseInt(localStorage.getItem(SAVE_KEY) || '0', 10) || 0; } catch (e){}
     this.paused = false; this.hitstop = 0; this.acc = 0; this.fxOn = true; this.debugOn = false;
-    this.fx = []; this.evIdx = 0; this.fxRng = rng(777);
+    this.fx = []; this.evIdx = 0; this.fxRng = rng(777); this.vt = 0;   // vt = the VIEW clock (fx lifetime): it keeps running after the run ends, so a pop on the last hit finishes
     this.live = false; this.replayT = 0;
     this.sim = new SC.Sim(SC.SEED, SC.SCRIPT);
     this.inputState = { x: 0, y: 0 }; this.keys = {};
@@ -177,20 +209,52 @@
     cv.style.marginTop = '0px';
     cv.style.marginBottom = '0px';
     var deck = document.getElementById('deck');
-    if (L.deck === 'below'){ deck.style.height = L.deckH + 'px'; deck.style.display = ''; deck.style.setProperty('--dpad', (L.deckArt ? Math.max(56, Math.min(96, L.deckH - 12)) : Math.max(128, Math.min(176, L.deckH - 44))) + 'px'); }
+    if (L.deck === 'below'){
+      // POLISH (D6): the D-pad is sized from the band it lives in - portrait 128..176 (a 150 px deck gets 128, a 220 px deck the full 176);
+      // the wide band gets 64..96 so it stays >= 48 and balanced with the A/B buttons (56 where the band is >= 80, else 48).
+      // POLISH (found while re-verifying 360x800): the row must also FIT the width - at 360 px a 176 px D-pad touched the BOOST
+      // button and the DROP ring came within 2 px of the edge; the D-pad yields (down to 96) so every gap stays >= 8 px
+      var dp = L.deckArt ? clamp(Math.round(L.deckH - 12), 64, 96) : Math.min(clamp(L.deckH - 44, 128, 176), Math.max(96, L.vw - 210));
+      deck.style.height = L.deckH + 'px'; deck.style.display = '';
+      deck.style.setProperty('--dpad', dp + 'px');
+      deck.style.setProperty('--ab', (!L.deckArt || L.deckH >= 80) ? '56px' : '48px');
+    }
     else deck.style.display = 'none';
-    var hint = document.getElementById('pauseHint'); if (hint) hint.textContent = L.pad ? 'PRESS START TO RESUME' : 'TAP TO RESUME';
+    document.body.style.setProperty('--deck-h', L.deck === 'below' ? (L.deckH + 'px') : '0px');   // the settings chip sits above the deck
+    var hint = document.getElementById('pauseHint'); if (hint) hint.textContent = pauseHintText();
     if (sc.view) destroyView(sc);
     buildView(sc);
     refreshDeckIcons();
+    // an ended run keeps its end panel across a relayout (rotate / pad change at the LOSE screen)
+    if (sc.sim && sc.sim.over && sc.overShown && !(sc.view.hud.over)){ sc.overShown = false; sc.showOver(sc.sim.over === 'WIN'); }
   }
+  function pauseHintText(){ return padMode() ? 'PRESS START TO RESUME' : 'TAP OR ENTER TO RESUME'; }
 
   // ---------------- view ----------------
   function destroyView(sc){
-    if (sc.view.root) sc.view.root.destroy();
-    var v = sc.view;
-    ['furrows', 'wires', 'dashG', 'debugG', 'vigG', 'beamG', 'groundTile', 'dbg'].forEach(function (k){ if (v[k]) v[k].destroy(); });
-    ['rainFar', 'rainNear'].forEach(function (k){ if (v[k]) v[k].destroy(); });
+    var v = sc.view; if (!v) return;
+    // POLISH (found while re-verifying D3): everything the view owns is torn down here.  The first pass only destroyed the
+    // root container and the graphics layers, so a relayout (rotate, pad attach/detach, fullscreen) left the old HUD, radar,
+    // gauges and actor sprites on the display list - a duplicated timer/radar at the old layout's positions
+    v.root.destroy();
+    ['furrows', 'wires', 'dashG', 'debugG', 'vigG', 'beamG', 'lightG', 'groundTile', 'rainFar', 'rainNear', 'dbg'].forEach(function (k){ if (v[k]){ v[k].destroy(); v[k] = null; } });
+    var h = v.hud;
+    if (h){
+      h.hearts.forEach(function (i){ i.destroy(); });
+      ['score', 'label', 'mph', 'timer'].forEach(function (k){ if (h[k]) h[k].destroy(); });
+      if (h.radar) h.radar.destroy();
+      (h.pulseDots || []).forEach(function (i){ i.destroy(); });
+      if (h.gauges){ h.gauges.dropIco.destroy(); h.gauges.boostIco.destroy(); h.gauges.g.destroy(); h.dropT.destroy(); h.boostT.destroy(); }
+      if (h.tick) h.tick.destroy();
+      if (h.over) h.over.forEach(function (o){ o.destroy(); });
+      if (h.tag) h.tag.destroy();
+    }
+    for (var id in v.torn){ var oo = v.torn[id]; oo.scud.destroy(); oo.funnel.destroy(); oo.dust.destroy(); oo.whirl.destroy(); oo.bite.destroy(); oo.debris.forEach(function (d){ d.destroy(); }); }
+    for (id in v.hail){ var ho = v.hail[id]; ho.ring.destroy(); ho.stone.destroy(); ho.shadow.destroy(); ho.g.destroy(); }
+    for (id in v.tok){ var to = v.tok[id]; to.img.destroy(); to.shadow.destroy(); }
+    for (id in v.probe){ var po = v.probe[id]; po.img.destroy(); po.shadow.destroy(); po.g.destroy(); }
+    (v.scenery || []).forEach(function (it){ if (it.img) it.img.destroy(); });
+    v.torn = {}; v.hail = {}; v.tok = {}; v.probe = {}; v.scenery = [];
     sc.view = null;
   }
   function buildView(sc){
@@ -208,20 +272,19 @@
       if (cx || cy || f.height > h) img.setCrop(cx, cy, Math.min(L.W, f.width), Math.min(h, f.height));
       return img;
     }
-    if (L.key === 'pp'){                                        // portrait with a pad: the sky grows upward (the masses extend), the near road tiles on
-      v.sky = add(0, 0, 'sky_p', -1000).setOrigin(0, 0).setDisplaySize(L.W, L.horizon + 2);
-      v.cloudFar = sc.add.tileSprite(L.W / 2, 14, L.W, 40, 'atlas', 'cloud_far').setDepth(-900); v.root.add(v.cloudFar);
-      v.cloudBase = add(L.W / 2, L.horizon - 19, 'cloud_base_p', -800);
-      v.field = add(L.W / 2, L.horizon + 174 / 2, 'field_p', -700);
-      v.road = add(L.W / 2, L.horizon + 174 / 2, 'road_p', -690);
-      v.groundTile = sc.add.tileSprite(L.W / 2, L.horizon + 174 + (L.H - L.horizon - 174) / 2, L.W, L.H - L.horizon - 174, 'atlas', 'road_near_p').setDepth(-688); v.root.add(v.groundTile);
-    } else {
-      v.sky = plate('sky_' + artKey, 0, L.horizon + 2, -1000);
-      v.cloudFar = sc.add.tileSprite(L.W / 2, 14, L.W, 40, 'atlas', 'cloud_far').setDepth(-900); v.root.add(v.cloudFar);
-      v.cloudBase = add(L.W / 2, L.horizon - 19, 'cloud_base_' + artKey, -800);
-      if (artKey === 'w' && v.cloudBase.frame.width > L.W){ v.cloudBase.setOrigin(0, 0.5).setX(-Math.floor((v.cloudBase.frame.width - L.W) / 2)).setCrop(Math.floor((v.cloudBase.frame.width - L.W) / 2), 0, L.W, 40); }
-      v.field = plate('field_' + artKey, L.horizon, L.H - L.horizon + 1, -700);
-      v.road = plate('road_' + artKey, L.horizon, L.H - L.horizon + 1, -690);
+    // POLISH (D3/D6): the sky is the authored 1 px gradient column stretched to the canvas width and to the horizon, in EVERY
+    // layout, so the rows the viewport adds above the composition (extraSky) are sky; the near ground tiles on under the
+    // authored field/road plates when the viewport adds rows below them (portrait touch / portrait pad)
+    v.sky = add(0, 0, 'sky_' + artKey, -1000).setOrigin(0, 0).setDisplaySize(L.W, L.horizon + 2);
+    v.cloudFar = sc.add.tileSprite(L.W / 2, 14, L.W, 40, 'atlas', 'cloud_far').setDepth(-900); v.root.add(v.cloudFar);
+    v.cloudBase = add(L.W / 2, L.horizon - 19, 'cloud_base_' + artKey, -800);
+    if (artKey === 'w' && v.cloudBase.frame.width > L.W){ v.cloudBase.setOrigin(0, 0.5).setX(-Math.floor((v.cloudBase.frame.width - L.W) / 2)).setCrop(Math.floor((v.cloudBase.frame.width - L.W) / 2), 0, L.W, 40); }
+    v.field = plate('field_' + artKey, L.horizon, L.H - L.horizon + 1, -700);
+    v.road = plate('road_' + artKey, L.horizon, L.H - L.horizon + 1, -690);
+    if (artKey === 'p' && L.extraGround > 0){
+      // the authored portrait plates are 174 rows (horizon .. base row 276 / 294); the nearest rows tile on beneath them
+      var baseBottom = L.horizon + 174;
+      v.groundTile = sc.add.tileSprite(L.W / 2, baseBottom + (L.H - baseBottom) / 2, L.W, L.H - baseBottom + 1, 'atlas', 'road_near_p').setDepth(-688); v.root.add(v.groundTile);
     }
     v.furrows = sc.add.graphics().setDepth(-680);
     v.dashG = sc.add.graphics().setDepth(-670);
@@ -235,6 +298,8 @@
     // the van: contact shadow, body (origin bottom-centre), spray pool
     v.vanShadow = add(0, 0, 'van_shadow', -640);
     v.van = add(0, 0, 'van_straight', 1000).setOrigin(0.5, 1);
+    // POLISH (D5): the dish glow - a mint bloom (additive) over the roof dish that lights when DROP is ready: the dish IS the launch
+    v.dish = add(0, 0, 'dish_glow', 1050).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
     v.spray = [];
     for (var i = 0; i < 40; i++){ var p = add(0, 0, 'spray', 3000).setVisible(false).setTint(0xdfe9f5); p.vx = 0; p.vy = 0; p.life = 0; v.spray.push(p); }
     v.pops = [];
@@ -278,6 +343,8 @@
     h.hearts = [];
     for (var i = 0; i < 3; i++) h.hearts.push(sc.add.image(0, 0, 'atlas', 'heart').setDepth(5000).setScale(2));
     h.score = new BmText(sc, 0, 0, '00000', 2, 0xf4f6f8, 5000);
+    h.label = new BmText(sc, 0, 0, 'DATA', 1, 0xffb14e, 5000).setAlign('left');                 // POLISH (D5): what the number is for
+    h.mph = new BmText(sc, 0, 0, '56 MPH', 1, 0xbfe8ff, 5000).setAlign('right').setOutline();    // POLISH (D5): the speed readout, restored (outlined: it sits over the horizon band)
     h.timer = new BmText(sc, 0, 0, '1:15', 2, 0xbfe8ff, 5000).setAlign('center');
     h.radar = sc.add.container(0, 0).setDepth(5000);
     h.radar.add(sc.add.image(0, 0, 'atlas', 'radar_face'));
@@ -300,13 +367,17 @@
   function positionHud(sc){
     var L = sc.L, h = sc.view.hud, m = 6;
     for (var i = 0; i < 3; i++) h.hearts[i].setPosition(m + 8 + i * 19, m + 7);
-    h.score.x = m; h.score.y = m + 18; h.score.setAlign('left'); h.score.place();
-    h.timer.x = L.W / 2; h.timer.y = L.deck === 'below' ? m + 2 : 17; h.timer.setAlign('center'); h.timer.place();   // under the toolbar pill when the toolbar overlays the sky
+    // POLISH (D5): the score is labelled DATA inline - a small amber word, bottom-aligned to the digits' left - so the
+    // number reads as 'DATA 00020' (the same phrase as the end panel), not as a bare counter with a caption under it
+    h.label.x = m; h.label.y = m + 24; h.label.setAlign('left'); h.label.place();
+    h.score.x = m + h.label.w + 3; h.score.y = m + 18; h.score.setAlign('left'); h.score.place();
+    h.mph.x = L.W - m; h.mph.y = 54; h.mph.setAlign('right'); h.mph.place();
+    h.timer.x = L.W / 2; h.timer.y = m + 2; h.timer.setAlign('center'); h.timer.place();
     h.radar.setPosition(L.W - m - 22, m + 22);
     if (h.gauges){
-      h.gauges.dropIco.setOrigin(0, 0).setPosition(m, 42); h.gauges.boostIco.setOrigin(0, 0).setPosition(m, 64);
-      h.dropT.x = m + 20; h.dropT.y = 42; h.dropT.setAlign('left'); h.dropT.place();
-      h.boostT.x = m + 20; h.boostT.y = 64; h.boostT.setAlign('left'); h.boostT.place();
+      h.gauges.dropIco.setOrigin(0, 0).setPosition(m, 52); h.gauges.boostIco.setOrigin(0, 0).setPosition(m, 74);
+      h.dropT.x = m + 20; h.dropT.y = 52; h.dropT.setAlign('left'); h.dropT.place();
+      h.boostT.x = m + 20; h.boostT.y = 74; h.boostT.setAlign('left'); h.boostT.place();
     }
   }
 
@@ -329,11 +400,32 @@
     var vx = Math.round(pv.x), vy = Math.round(pv.y);
     sc.steerState = sc.steerState || 0;
     if (s.udot < -0.18) sc.steerState = -1; else if (s.udot > 0.18) sc.steerState = 1; else if (Math.abs(s.udot) < 0.08) sc.steerState = 0;
-    v.van.setTexture('atlas', sc.steerState < 0 ? 'van_left' : sc.steerState > 0 ? 'van_right' : 'van_straight');
+    // POLISH (D8): a hit KNOCKS the van - a decaying sideways shudder with a hop, a 2-frame white flash of the whole body,
+    // a warm damage tint and grey smoke from the hood for the 0.7 s damage state (and, on the last heart, a thin wisp that stays)
+    if (!sc.paused){ sc.hitT = Math.max(0, (sc.hitT || 0) - STEP); sc.vanFlashT = Math.max(0, (sc.vanFlashT || 0) - STEP); }
+    var hk = sc.hitT > 0 ? sc.hitT / 0.7 : 0;
+    var knock = hk > 0 ? Math.sin(hk * Math.PI * 5) * 8 * hk : 0;
+    vx += Math.round(knock); vy += hk > 0.78 ? -2 : 0;
+    v.van.setTexture('atlas', sc.vanFlashT > 0 ? 'van_hit' : sc.steerState < 0 ? 'van_left' : sc.steerState > 0 ? 'van_right' : 'van_straight');
     v.van.setPosition(vx, vy).setScale(vs);
     var blink = s.invuln > 0 && Math.floor(timeMs / 80) % 2 === 0;
     v.van.setAlpha(blink ? 0.35 : 1);
-    v.vanShadow.setPosition(vx, vy - 1).setScale(vs, vs * 0.9).setAlpha(0.9);
+    v.van.setTint(sc.vanFlashT > 0 ? 0xffffff : hk > 0.35 ? 0xffc4b4 : 0xffffff);   // the flash stays white; the warm damage tint follows it
+    v.vanShadow.setPosition(Math.round(pv.x), Math.round(pv.y) - 1).setScale(vs, vs * 0.9).setAlpha(0.9);
+    // the dish lights when DROP is ready (mint, pulsing) and dims while it cools: the dish is what launches the probe
+    var ready = clamp(1 - s.probeCool / 1.1, 0, 1);
+    v.dish.setVisible(!s.over).setPosition(vx + Math.round(12 * vs), vy - Math.round(68 * vs)).setScale(vs / 0.75)
+      .setAlpha(ready >= 1 ? 0.62 + 0.33 * Math.sin(timeMs / 110) : 0.12 + 0.3 * ready);
+    if (fx && !sc.paused && !s.over && (hk > 0.15 || s.lives === 1)){
+      var smokeRate = hk > 0.15 ? 0.7 : 0.12;
+      if (Math.random() < smokeRate){
+        for (var si = 0; si < v.spray.length; si++){
+          var sp = v.spray[si]; if (sp.visible) continue;
+          sp.setVisible(true).setTint(hk > 0.15 ? 0x8a93a5 : 0x5c6478).setPosition(vx + Math.round(rnd(-10, 6) * vs / 0.75), vy - Math.round(54 * vs)).setAlpha(0.85).setScale(1.6);
+          sp.vx = rnd(-14, 14); sp.vy = -rnd(30, 60); sp.life = rnd(0.35, 0.6); break;
+        }
+      }
+    }
     // tail-light + beacon reflections on the wet road (flicker with speed)
     var rl = (14 + s.v * 2.2 + (s.boostT > 0 ? 6 : 0)) / 24;
     var fl = 0.42 + 0.12 * Math.sin(timeMs / 37) ;
@@ -412,6 +504,19 @@
       if (L.W / 2 - hw > 0){ g.fillRect(0, y0, Math.round(L.W / 2 - hw), y1 - y0); g.fillRect(Math.round(L.W / 2 + hw), y0, Math.ceil(L.W / 2 - hw), y1 - y0); }
     }
   }
+  // POLISH (D3): the HUD's corners (hearts + DATA + score, radar + MPH, timer) stay free of scenery: a prop whose top would
+  // reach into one of these boxes fades out as it rises into it (never a pop), and a faded prop carries no wire
+  function hudBoxes(L){
+    return [ { x0: 0, y0: 0, x1: L.W / 2 - 40, y1: 50 }, { x0: L.W - 62, y0: 0, x1: L.W, y1: 64 }, { x0: L.W / 2 - 38, y0: 8, x1: L.W / 2 + 38, y1: 32 } ];
+  }
+  function hudFade(L, cx, top, halfW){
+    var boxes = hudBoxes(L), k = 0;
+    for (var bi = 0; bi < boxes.length; bi++){
+      var b = boxes[bi];
+      if (cx + halfW > b.x0 && cx - halfW < b.x1){ k = Math.max(k, clamp((b.y1 - top) / 34, 0, 1)); }
+    }
+    return 1 - k;
+  }
   function drawScenery(sc){
     var L = sc.L, v = sc.view, s = sc.sim, z0 = s.xcam;
     // generate ahead
@@ -436,8 +541,10 @@
       if (it.img && it.frame !== frame){ it.img.destroy(); it.img = null; }
       if (!it.img){ it.img = sc.add.image(0, 0, 'atlas', frame).setOrigin(0.5, 1); it.frame = frame; }
       var scl = it.kind === 'barn' ? 1.0 : it.kind === 'silo' ? 1.0 : 1.0;
-      it.img.setPosition(Math.round(p.x), Math.round(p.y)).setScale(sc2 * scl).setDepth(Math.round(d * 1000) - 2).setVisible(true);
-      if (it.kind === 'pole') it.top = { x: Math.round(p.x + 1 * sc2), y: Math.round(p.y - 112 * sc2) };
+      var fh = it.img.height * sc2 * scl, fw = it.img.width * sc2 * scl;
+      it.alpha = hudFade(L, Math.round(p.x), Math.round(p.y - fh), fw / 2);
+      it.img.setPosition(Math.round(p.x), Math.round(p.y)).setScale(sc2 * scl).setDepth(Math.round(d * 1000) - 2).setVisible(it.alpha > 0.02).setAlpha(it.alpha);
+      if (it.kind === 'pole') it.top = it.alpha > 0.6 ? { x: Math.round(p.x + 1 * sc2), y: Math.round(p.y - 112 * sc2) } : null;
     }
     v.scenery.sort(function (a, b){ return a.z - b.z; });
     // keep the pole list for the wires
@@ -459,19 +566,29 @@
     }
   }
 
-  var LODS = [1.0, 0.75, 0.5, 0.35];                                               // authored scales of the four funnel LODs
-  function lodFor(s){ return s > 0.875 ? 0 : s > 0.625 ? 1 : s > 0.44 ? 2 : 3; }
+  var LODS = [1.0, 0.75, 0.5, 0.35, 1.25];                                         // authored scales of the funnel LODs (l4 = the NEAR set, POLISH D4)
+  var TOPW = [60, 96, 128];                                                        // authored cloud-wide tops per tier (tools/funnel.py TIERS)
+  function lodFor(s){ return s > 1.05 ? 4 : s > 0.875 ? 0 : s > 0.625 ? 1 : s > 0.44 ? 2 : 3; }
   // the storm wall's lower edge at screen column x (mirrors tools/world.py cloud_base), so every funnel reaches INTO the wall
   function wallBottom(L, x){
     var g = Math.pow(Math.exp(-Math.pow((x - L.gapx) / 70.0, 2)), 0.8);
     return L.horizon - 39 + 23 + 4 * Math.sin(x * 0.045 + 0.7) + 3 * Math.sin(x * 0.11 + 2.1) + 3 * Math.sin(x * 0.021) - 9 * g;
   }
-  function funnelGeom(L, x, y, d, tier){
+  function funnelGeom(sc, L, x, y, d, tier){
     // scale from the HEIGHT the funnel must span (contact row up into the wall), bounded around the perspective scale
     var topY = Math.round(wallBottom(L, x) - 12);
     var hs = (y - topY) / 160;
     var scl = clamp(hs, Math.min(d, 1.0) * L.funnelK * 0.9, Math.min(d, 2.6) * L.funnelK * 1.45);
-    return { scl: scl, topY: Math.round(y - 160 * scl), lod: lodFor(scl) };
+    // POLISH (D4): a NEAR funnel keeps its silhouette.  The height still follows the contact row (cloud connection, ground
+    // contact), but the cloud-wide top may fill at most 40% of the canvas (measured on the LOD frame's real width, not the
+    // authored top): the last stretch of approach is drawn a little taller than wide (the body of a funnel passing the
+    // camera) instead of a full-height wall whose flanks are off-frame.  Portrait geometry: the canvas (192..240) is narrower
+    // than the road at the van's row, so a funnel on the near shoulder is partly out of frame whatever we do - this keeps
+    // ~4/5 of its top in frame at the reviewer's t=7.1 beat instead of ~70%.
+    var lod = lodFor(scl);
+    var fw = sc.textures.get('atlas').get(funnelFrame(tier, lod, 0)).width || TOPW[tier];
+    var sx = Math.min(scl, (0.4 * L.W) / fw);
+    return { scl: scl, sx: sx, topY: Math.round(y - 160 * scl), lod: lod };
   }
   function funnelFrame(tier, lod, f){ return 'funnel_t' + tier + '_l' + lod + '_' + (f % 8); }
 
@@ -486,42 +603,56 @@
         for (var k = 0; k < 4; k++) o.debris.push(sc.add.image(0, 0, 'atlas', 'debris0'));
       }
       seen[tn.id] = true;
-      var x = Math.round(p.x), y = Math.round(p.y), depth = Math.round(d * 1000);
-      var G = funnelGeom(L, x, y, d, tn.tier), scl = G.scl, lod = G.lod, topY = G.topY;
+      // POLISH (D4): a funnel whose contact row has dropped below the frame is passing beside the camera.  It is now drawn with
+      // its contact ON the bottom row - so the whole silhouette (cloud-wide top, taper, dust skirt = the kill line) stays in
+      // frame - while its column keeps sliding outward with its TRUE depth and it still occludes by its true depth.  View only:
+      // the sim's kill footprint ends at z_rel 11.65 (tier 0) and the bottom row is z_rel 11.2, so a clamped funnel cannot hit.
+      var dd = Math.min(d, L.dBottom);
+      var pd = proj(L, tn.u, dd);
+      var x = Math.round(p.x), y = Math.round(pd.y), depth = Math.round(Math.max(d, 0.05) * 1000);
+      // once its contact is on the bottom row the funnel is past the camera and outside the kill footprint: it fades from that
+      // moment (over the next 0.2 of depth, ~0.2 s) while its column slides off the side, so it never stands over the road as a
+      // second wall next to the next threat
+      var passA = 1 - 0.85 * clamp((d - L.dBottom) / 0.2, 0, 1);
+      // G.scl = the vertical scale (height from the contact row up into the wall); G.sx = the horizontal scale (POLISH D4:
+      // capped so the cloud-wide top fills at most 40% of the canvas - a near funnel stays a funnel, never a wall)
+      var G = funnelGeom(sc, L, x, y, dd, tn.tier), scl = G.scl, sx = G.sx, lod = G.lod, topY = G.topY;
+      var k2 = sx / LODS[lod], ky = scl / LODS[lod];
       var f = Math.floor(timeMs / 100) % 8, fs = Math.floor(timeMs / 125) % 4;
-      var frameH = 160 * scl;
       // the scud collar: a dark rotating mass 1.3x the funnel's top width, spanning from the funnel top up into the wall
-      var topW = [72, 124, 160][tn.tier] * scl, scudX = x * 0.6 + Math.round(proj(L, tn.u0, d).x) * 0.4;
+      var topW = TOPW[tn.tier] * sx, scudX = x * 0.6 + Math.round(proj(L, tn.u0, d).x) * 0.4;
       var wallY = Math.round(wallBottom(L, scudX));
       var scudH = Math.max(10, (topY + 6) - (wallY - 14));
-      o.scud.setVisible(true).setOrigin(0.5, 1).setTexture('atlas', 'scud_' + fs).setPosition(Math.round(scudX), topY + 6).setScale(Math.max(0.4, topW * 1.3 / 60), scudH / 20).setDepth(depth - 3);
+      o.scud.setVisible(true).setOrigin(0.5, 1).setTexture('atlas', 'scud_' + fs).setPosition(Math.round(scudX), topY + 6).setScale(Math.max(0.4, topW * 1.3 / 60), scudH / 20).setDepth(depth - 3).setAlpha(passA);
       o.depth = depth;
       if (tn.state === 'disturb'){
         var grow = 0.5 + 0.5 * (tn.tt / 1.2);
-        o.whirl.setVisible(true).setTexture('atlas', 'whirl_' + fs).setPosition(x, y).setScale(scl * grow).setDepth(depth - 1);
+        o.whirl.setVisible(true).setTexture('atlas', 'whirl_' + fs).setPosition(x, y).setScale(sx * grow, scl * grow).setDepth(depth - 1);
         o.scud.setScale(Math.max(0.4, topW * 1.3 / 60) * grow, scudH / 20 * grow).setPosition(Math.round(scudX), wallY + 2);
         o.funnel.setVisible(false); o.dust.setVisible(false); o.bite.setVisible(false);
         for (k = 0; k < 4; k++) o.debris[k].setVisible(false);
       } else if (tn.state === 'unzip'){
         var frac = clamp(tn.tt / 0.4, 0, 1);
-        o.funnel.setVisible(true).setTexture('atlas', funnelFrame(tn.tier, lod, f)).setOrigin(0.5, 0).setPosition(x, topY).setScale(scl / LODS[lod]).setDepth(depth);
+        o.funnel.setVisible(true).setTexture('atlas', funnelFrame(tn.tier, lod, f)).setOrigin(0.5, 0).setPosition(x, topY).setScale(k2, ky).setDepth(depth);
         o.funnel.setCrop(0, 0, 400, Math.max(2, Math.round(160 * LODS[lod] * frac)));
-        o.whirl.setVisible(true).setTexture('atlas', 'whirl_' + fs).setPosition(x, y).setScale(scl).setDepth(depth - 1);
+        o.whirl.setVisible(true).setTexture('atlas', 'whirl_' + fs).setPosition(x, y).setScale(sx, scl).setDepth(depth - 1);
         o.dust.setVisible(false); o.bite.setVisible(false);
         for (k = 0; k < 4; k++) o.debris[k].setVisible(false);
       } else {
-        o.funnel.setVisible(true).setTexture('atlas', funnelFrame(tn.tier, lod, f)).setOrigin(0.5, 1).setPosition(x, y).setScale(scl / LODS[lod]).setDepth(depth).setCrop();
-        o.dust.setVisible(true).setTexture('atlas', 'dust_' + (Math.floor(timeMs / 140) % 3)).setPosition(x, y).setScale(scl * (tn.tier === 2 ? 1.5 : tn.tier === 1 ? 1.2 : 0.9)).setDepth(depth - 1);
-        o.bite.setVisible(sc.fx).setPosition(x, y - Math.round(scl)).setScale(Math.floor(timeMs / 166) % 2 ? 1 : 1.5).setAlpha(0.85).setDepth(depth + 2);   // the bright contact, 6 Hz
+        o.funnel.setVisible(true).setTexture('atlas', funnelFrame(tn.tier, lod, f)).setOrigin(0.5, 1).setPosition(x, y).setScale(k2, ky).setDepth(depth).setCrop().setAlpha(passA);
+        // the dust skirt follows the funnel's WIDTH, with a floor so a distant contact still shows its lit crown (POLISH A1)
+        var dustS = Math.max(sx, 0.45) * (tn.tier === 2 ? 1.5 : tn.tier === 1 ? 1.2 : 0.9);
+        o.dust.setVisible(true).setTexture('atlas', 'dust_' + (Math.floor(timeMs / 140) % 3)).setPosition(x, y).setScale(dustS, dustS * 0.85).setDepth(depth - 1).setAlpha(passA);
+        o.bite.setVisible(sc.fx && passA > 0.5).setPosition(x, y - Math.round(scl)).setScale(Math.floor(timeMs / 166) % 2 ? 1 : 1.5).setAlpha(0.85).setDepth(depth + 2);   // the bright contact, 6 Hz
         o.whirl.setVisible(false);
         for (k = 0; k < 4; k++){
           var ang = timeMs / 260 + k * Math.PI / 2;
           var db = o.debris[k];
-          db.setVisible(true).setTexture('atlas', 'debris' + ((k + Math.floor(timeMs / 200)) % 2)).setPosition(x + Math.round(Math.cos(ang) * 14 * scl), y - Math.round(2 + Math.abs(Math.sin(ang)) * 10 * scl)).setScale(Math.max(0.6, scl)).setDepth(depth + 1);
+          db.setVisible(true).setTexture('atlas', 'debris' + ((k + Math.floor(timeMs / 200)) % 2)).setPosition(x + Math.round(Math.cos(ang) * 14 * sx), y - Math.round(2 + Math.abs(Math.sin(ang)) * 10 * scl)).setScale(Math.max(0.6, sx)).setDepth(depth + 1).setAlpha(passA);
         }
       }
     }
-    for (var id in v.torn){ if (!seen[id]){ var oo = v.torn[id]; oo.scud.destroy(); oo.funnel.destroy(); oo.dust.destroy(); oo.whirl.destroy(); oo.debris.forEach(function (d){ d.destroy(); }); delete v.torn[id]; } }
+    for (var id in v.torn){ if (!seen[id]){ var oo = v.torn[id]; oo.scud.destroy(); oo.funnel.destroy(); oo.dust.destroy(); oo.whirl.destroy(); oo.bite.destroy(); oo.debris.forEach(function (d){ d.destroy(); }); delete v.torn[id]; } }
   }
 
   function syncHail(sc, timeMs){
@@ -546,8 +677,12 @@
       o.g.fillStyle(0xefa93c, 0.8 + 0.2 * pulse); o.g.fillRect(x - 1, y, 2, 1);
       o.g.lineStyle(1, fall > 0.5 ? 0xefa93c : 0xbfe8ff, 0.6 + 0.3 * pulse); o.g.strokeEllipse(x, y, rx, ry);   // amber = warning
       var sy = Math.round(y - (1 - fall) * 70 * scl - 4 * scl), sx = x + Math.round(Math.sin(timeMs / 120) * 2 * scl);
-      // motion dashes ABOVE the stone (reads as falling, not as a pole)
-      o.g.lineStyle(1, 0xa9c8cc, 0.45 + 0.3 * pulse); o.g.lineBetween(sx, sy - 5, sx, sy - 5 - Math.round(8 * scl));
+      // motion streaks ABOVE the stone (POLISH A1: three slanted dashes of falling air, the longest on the axis, so the stone
+      // reads as a fast falling shard rather than a floating ice cube); the stone sprite itself is a jagged, asymmetric chunk
+      var topY2 = sy - Math.round(7 * scl);
+      o.g.lineStyle(1, 0xdfeef8, 0.5 + 0.35 * pulse); o.g.lineBetween(sx, topY2 - 2, sx - Math.round(2 * scl), topY2 - 2 - Math.round(12 * scl));
+      o.g.lineStyle(1, 0xa9c8cc, 0.35 + 0.3 * pulse); o.g.lineBetween(sx + Math.round(3 * scl), topY2, sx + Math.round(3 * scl) - Math.round(2 * scl), topY2 - Math.round(7 * scl));
+      o.g.lineBetween(sx - Math.round(3 * scl), topY2 - 1, sx - Math.round(3 * scl) - Math.round(2 * scl), topY2 - 1 - Math.round(5 * scl));
       // a dashed outer ring (12 dashes) + a thin inner ellipse
       var N = 8; o.g.lineStyle(fall > 0.4 ? 2 : 1, colr, 0.7 + 0.3 * pulse);
       for (var k = 0; k < N; k++){ var a0 = k * Math.PI * 2 / N, a1 = a0 + Math.PI * 2 / N * 0.55; o.g.lineBetween(Math.round(x + rx * Math.cos(a0)), Math.round(y + ry * Math.sin(a0)), Math.round(x + rx * Math.cos(a1)), Math.round(y + ry * Math.sin(a1))); }
@@ -592,9 +727,10 @@
         if (p.locked != null && (p.state === 'armed' || p.state === 'read')){
           var tn = null; for (var q = 0; q < s.tornadoes.length; q++) if (s.tornadoes[q].id === p.locked) tn = s.tornadoes[q];
           if (tn){
-            var td = zToD(tn.x - s.xcam), tp = proj(L, tn.u, td);
+            var tdr = zToD(tn.x - s.xcam), tdd = Math.min(tdr, L.dBottom);   // POLISH (D4): the beam ends at the DRAWN contact (the bottom row once the funnel passes the camera)
+            var tp = proj(L, tn.u, tdr), tpY = proj(L, tn.u, tdd).y;
             var hx = x, hy = Math.round(y - 15 * scl);              // the sensor head (the eye)
-            var bx = Math.round(tp.x), by = Math.round(tp.y - 10 * clamp(td, 0.2, 1.15));
+            var bx = Math.round(tp.x), by = Math.round(tpY - 10 * clamp(tdd, 0.2, 1.15));
             // a thin DASHED tether (a solid line read as a laser): 3 px dash, 3 px gap, travelling toward the contact
             var len = Math.hypot(bx - hx, by - hy), ux = (bx - hx) / len, uy = (by - hy) / len, off = (timeMs / 12) % 6;
             for (var dd = off; dd < len; dd += 6){ var e2 = Math.min(len, dd + 3); beam.lineBetween(Math.round(hx + ux * dd), Math.round(hy + uy * dd), Math.round(hx + ux * e2), Math.round(hy + uy * e2)); }
@@ -627,9 +763,16 @@
   // ---------------- fx (pops, splashes, pulses) ----------------
   Seq.prototype.pop = function (x, y, str, color){
     if (!this.view) return;
-    var t = new BmText(this, Math.round(x), Math.round(y), str, 1, color, 5100).setAlign('center');
-    this.fx.push({ kind: 'pop', t: this.sim.t, dur: 0.9, obj: t, x: x, y: y });
+    // POLISH (A1): the popup is OUTLINED - four dark copies one pixel out around the lit text, so 'DIRECT +80' reads over a funnel
+    var L = this.L, py = clamp(y, 60, L.H - 12), px = clamp(x, 40, L.W - 40);           // never under the HUD band nor off the bottom edge
+    var t = new BmText(this, Math.round(px), Math.round(py), str, 1, color, 5101).setAlign('center').setOutline();
+    this.fx.push({ kind: 'pop', t: this.vt, dur: 0.9, obj: t, x: px, y: py });
   };
+  function destroyFxObj(f){
+    if (f.kind === 'flash'){ if (f.obj) f.obj.setVisible(false); f.obj = null; }   // the lightning glow is the view's own image: hide, never destroy
+    if (f.obj){ if (f.obj.destroy) f.obj.destroy(); f.obj = null; }
+    if (f.extra){ f.extra.forEach(function (o){ if (o && o.destroy) o.destroy(); }); f.extra = null; }   // POLISH (D8): the vignette's edge bands go with the wash
+  }
   Seq.prototype.burst = function (x, y, n, color, spread){
     if (!this.fxOn || !this.view) return;
     var v = this.view;
@@ -641,24 +784,27 @@
   };
   Seq.prototype.splashAt = function (x, y, scl){
     var im = this.add.image(Math.round(x), Math.round(y), 'atlas', 'splash0').setOrigin(0.5, 1).setDepth(3000).setScale(scl);
-    this.fx.push({ kind: 'splash', t: this.sim.t, dur: 0.32, obj: im });
+    this.fx.push({ kind: 'splash', t: this.vt, dur: 0.32, obj: im });
   };
   Seq.prototype.pulseToRadar = function (x, y){
     var h = this.view.hud;
     var im = this.add.image(Math.round(x), Math.round(y), 'atlas', 'pulse_dot').setDepth(5003).setScale(1);
-    this.fx.push({ kind: 'pulse', t: this.sim.t, dur: 0.45, obj: im, x0: x, y0: y, x1: h.radar.x, y1: h.radar.y });
+    this.fx.push({ kind: 'pulse', t: this.vt, dur: 0.45, obj: im, x0: x, y0: y, x1: h.radar.x, y1: h.radar.y });
   };
   function syncFx(sc, timeMs){
-    var now = sc.sim.t, fx = sc.fx;
+    var now = sc.vt, fx = sc.fx;
     for (var i = fx.length - 1; i >= 0; i--){
       var f = fx[i], k = clamp((now - f.t) / f.dur, 0, 1);
-      if (k >= 1){ if (f.obj && f.obj.destroy) f.obj.destroy(); if (f.obj && f.obj.c) f.obj.c.destroy(); fx.splice(i, 1); continue; }
-      if (f.kind === 'pop'){ f.obj.c.y = Math.round(f.y - 22 * k); f.obj.c.setAlpha(k < 0.75 ? 1 : (1 - k) / 0.25); f.obj.c.x = Math.round(f.x - f.obj.w / 2); }
+      if (k >= 1){ destroyFxObj(f); fx.splice(i, 1); continue; }
+      if (f.kind === 'pop'){
+        var al = k < 0.75 ? 1 : (1 - k) / 0.25, px = Math.round(f.x - f.obj.w / 2), py = Math.round(f.y - 22 * k);
+        f.obj.c.setPosition(px, py); f.obj.c.setAlpha(al); f.obj.syncOutline();
+      }
       else if (f.kind === 'splash'){ f.obj.setFrame('splash' + Math.min(2, Math.floor(k * 3))); f.obj.setAlpha(1 - k * 0.5); }
       else if (f.kind === 'pulse'){ f.obj.setPosition(Math.round(lerp(f.x0, f.x1, k)), Math.round(lerp(f.y0, f.y1, k) - Math.sin(k * Math.PI) * 20)).setAlpha(1 - k * 0.3).setScale(1 + Math.sin(k * Math.PI) * 1.5); }
       else if (f.kind === 'flash'){ f.obj.setVisible(k < 0.6).setAlpha((1 - k) * 0.9); }
       else if (f.kind === 'bolt'){ f.obj.setAlpha(1 - k); }
-      else if (f.kind === 'vig'){ f.obj.alpha = 1 - k; }
+      else if (f.kind === 'vig'){ f.obj.alpha = 1 - k; if (f.extra) f.extra[0].setAlpha(1 - k); }
     }
     // vignette of danger
     var g = sc.view.vigG, s = sc.sim; g.clear();
@@ -714,6 +860,8 @@
     for (var i = 0; i < 3; i++) h.hearts[i].setTexture('atlas', i < s.lives ? 'heart' : 'heart_off');
     var scoreStr = String(Math.min(99999, s.score)).padStart(5, '0');
     if (scoreStr !== h.score.str) h.score.set(scoreStr);
+    var mphStr = Math.round(s.v * 14) + ' MPH';                     // cruise 56 / throttle 70 / brake 35 / boost 90-112 (arcade miles, as the old build)
+    if (mphStr !== h.mph.str) h.mph.set(mphStr, s.boostT > 0 ? 0xffd23f : 0xbfe8ff);
     var tl = Math.max(0, Math.ceil(SC.CHASE_TIME - s.t)), m = Math.floor(tl / 60), ss = tl % 60;
     var tstr = m + ':' + String(ss).padStart(2, '0');
     if (tstr !== h.timer.str) h.timer.set(tstr, tl <= 15 ? 0xff6a5a : 0xbfe8ff);
@@ -743,8 +891,8 @@
       var g = h.gauges.g; g.clear();
       var fa = clamp(s.probeCool / 1.1, 0, 1), fb = clamp(s.boostCool / 5.0, 0, 1), bt = clamp(s.boostT / 1.4, 0, 1);
       function bar(x, y, w, fracReady, colr){ g.fillStyle(0x1a1d3a, 1); g.fillRect(x, y, w, 5); g.lineStyle(1, 0x6e6a9e, 1); g.strokeRect(x - 0.5, y - 0.5, w + 1, 6); g.fillStyle(colr, 1); g.fillRect(x + 1, y + 1, Math.max(0, Math.round((w - 2) * fracReady)), 3); }
-      bar(m + 20, 52, 44, 1 - fa, fa > 0.02 ? 0xf4eedc : 0x9ff0d2);
-      bar(m + 20, 74, 44, 1 - fb, bt > 0 ? 0xffd23f : (fb > 0.02 ? 0xf4eedc : 0x9ff0d2));
+      bar(m + 20, 62, 44, 1 - fa, fa > 0.02 ? 0xf4eedc : 0x9ff0d2);
+      bar(m + 20, 84, 44, 1 - fb, bt > 0 ? 0xffd23f : (fb > 0.02 ? 0xf4eedc : 0x9ff0d2));
       h.gauges.dropIco.setTint(fa > 0.02 ? 0x6e6a9e : 0xffffff); h.gauges.boostIco.setTint(bt > 0 ? 0xffd23f : fb > 0.02 ? 0x6e6a9e : 0xffffff);
     }
     // deck rings (DOM) are refreshed by the deck controller each frame
@@ -765,7 +913,13 @@
         case 'hail-ring': break;
         case 'pickup': { var pk = this.lastPos('token', e.id) || { x: L.W / 2, y: L.horizon + L.roadH * 0.8 }; AU.play(e.kind === 'balloon' ? 'balloon' : 'pickup', 0.7); this.pop(pk.x, pk.y - 22, '+' + e.pts, e.kind === 'balloon' ? 0x7ee7ff : 0xffd23f); this.burst(pk.x, pk.y - 10, 6, e.kind === 'balloon' ? 0x7ee7ff : 0xffd23f, 50); break; }
         case 'lightning': this.lightning(); break;
-        case 'HIT': { AU.play(e.by === 'hail' ? 'hailHit' : 'hit', 0.85); var pv = this.vanPos(); this.pop(pv.x, pv.y - 70, 'OUCH!', 0xff6b5e); this.burst(pv.x, pv.y - 30, 10, 0xffd23f, 80); if (!RM) this.cameras.main.shake(200, 0.006); this.hitstop = 0.06; var vg = this.add.rectangle(0, 0, L.W, L.H, 0xff3020, 0.28).setOrigin(0, 0).setDepth(4500); this.fx.push({ kind: 'vig', t: s.t, dur: 0.3, obj: vg }); break; }
+        case 'HIT': { AU.play(e.by === 'hail' ? 'hailHit' : 'hit', 0.85); var pv = this.vanPos(); this.pop(pv.x, pv.y - 70, 'OUCH!', 0xff6b5e); this.burst(pv.x, pv.y - 30, 10, 0xffd23f, 80); if (!RM) this.cameras.main.shake(200, 0.006); this.hitstop = 0.06; this.hitT = 0.7; this.vanFlashT = 0.1;
+          // POLISH (D8): the damage flash is a red EDGE vignette (four bands, brightest at the frame edge) over a light warm
+          // wash - a uniform tint alone read as sky colour, not as a hit
+          var vg = this.add.rectangle(0, 0, L.W, L.H, 0xff3020, 0.18).setOrigin(0, 0).setDepth(4500);
+          var edge = this.add.graphics().setDepth(4501);
+          for (var vb = 0; vb < 4; vb++){ var va = 0.6 - vb * 0.14, vw = Math.max(3, Math.round((14 - vb * 3) * L.W / 192)); edge.fillStyle(0xff3020, va); edge.fillRect(0, 0, L.W, vw); edge.fillRect(0, L.H - vw, L.W, vw); edge.fillRect(0, 0, vw, L.H); edge.fillRect(L.W - vw, 0, vw, L.H); }
+          this.fx.push({ kind: 'vig', t: this.vt, dur: 0.35, obj: vg, extra: [edge] }); break; }
         case 'hail-land': { var d = zToD(e.z), p = proj(L, e.u, d); this.splashAt(p.x, p.y, clamp(d, 0.3, 1.15)); this.burst(p.x, p.y, 5, 0xeaf4ff, 60); AU.play('probeLand', 0.25, 1.6); break; }
         case 'drop': AU.play('drop', 0.8); break;
         case 'probe-land': { var d = zToD(e.z), p = proj(L, e.u, d); AU.play('probeLand', 0.8); this.splashAt(p.x, p.y, clamp(d, 0.3, 1.15)); this.burst(p.x, p.y, 5, 0xc6ae8a, 40); break; }
@@ -792,8 +946,8 @@
     g.lineStyle(2, 0xeaf2ff, 0.95); g.beginPath(); g.moveTo(x, top);
     var bx = x; for (var sN = 0; sN < 6; sN++){ bx += Math.round((r() - 0.5) * 18); g.lineTo(bx, Math.round(top + (bot - top) * (sN + 1) / 6)); }
     g.strokePath();
-    this.fx.push({ kind: 'bolt', t: this.sim.t, dur: 0.14, obj: g });
-    if (!RM){ this.view.flash.setPosition(x, Math.round(L.horizon - 22)).setDisplaySize(120, 70).setVisible(true); this.fx.push({ kind: 'flash', t: this.sim.t, dur: 0.3, obj: this.view.flash }); this.view.cloudBase.setTint(0xb9c3ff); var self = this; this.time.delayedCall(160, function (){ if (self.view) self.view.cloudBase.clearTint(); }); this.cameras.main.shake(120, 0.003); }
+    this.fx.push({ kind: 'bolt', t: this.vt, dur: 0.14, obj: g });
+    if (!RM){ this.view.flash.setPosition(x, Math.round(L.horizon - 22)).setDisplaySize(120, 70).setVisible(true); this.fx.push({ kind: 'flash', t: this.vt, dur: 0.3, obj: this.view.flash }); this.view.cloudBase.setTint(0xb9c3ff); var self = this; this.time.delayedCall(160, function (){ if (self.view) self.view.cloudBase.clearTint(); }); this.cameras.main.shake(120, 0.003); }
     var self2 = this; this.time.delayedCall(320, function (){ AU.play('thunder', 0.7); });
   };
   Seq.prototype.saveHi = function (){ try { localStorage.setItem(SAVE_KEY, String(this.hi)); } catch (e){} };
@@ -801,17 +955,30 @@
     if (this.overShown) return; this.overShown = true;
     if (this.sim.score > this.hi){ this.hi = this.sim.score; this.saveHi(); }
     AU.stopEngine();
-    var L = this.L, s = this.sim, c = this.add.container(L.W / 2, L.H / 2).setDepth(6000);
-    var pw = L.key === 'p' ? 150 : 220, ph = L.key === 'p' ? 70 : 56;
-    var dim = this.add.rectangle(0, 0, L.W, L.H, 0x0b0a16, 0.55).setOrigin(0.5).setInteractive();
-    dim.on('pointerdown', function (){ root.GAME.replay(); });
-    this.add.rectangle(0, 0, pw, ph, 0x1a1d3a, 0.96).setStrokeStyle(1, 0x6e6a9e).setDepth(6001).setPosition(L.W / 2, L.H / 2);
+    var L = this.L, s = this.sim;
+    var pw = L.key === 'p' || L.key === 'pp' ? 150 : 220, ph = L.key === 'p' || L.key === 'pp' ? 70 : 56;
+    // POLISH (D1/D2): the dim sits ABOVE the whole scene and HUD (depth 5500: over the actors 1000+, the fx 2500-4000 and the HUD
+    // 5000) and under the panel (6001/6002), so the end state darkens uniformly and the panel is the one lit thing.
+    // (It was at depth 0 - only the backdrop darkened while the van, the funnels and the HUD stayed bright.)
+    var dim = this.add.rectangle(0, 0, L.W, L.H, 0x0b0a16, 0.55).setOrigin(0.5).setPosition(L.W / 2, L.H / 2).setDepth(5500).setInteractive();
+    dim.on('pointerdown', function (pointer){ if (pointer && pointer.event && pointer.event.target !== root.game.canvas) return; root.GAME.replay(); });   // only a tap ON the canvas replays (the settings chip sits above it)
+    // POLISH (D1): the panel background is part of the panel's object list, so a restart destroys it with the text
+    // (it used to be orphaned at depth 6001 and covered the road for the whole next run)
+    var panel = this.add.rectangle(0, 0, pw, ph, 0x1a1d3a, 0.96).setStrokeStyle(1, 0x6e6a9e).setDepth(6001).setPosition(L.W / 2, L.H / 2);
     var t1 = new BmText(this, L.W / 2, L.H / 2 - ph / 2 + 8, won ? 'STORM CHASED!' : 'BLOWN AWAY!', 2, won ? 0x9ff0d2 : 0xff6b5e, 6002).setAlign('center');
     var t2 = new BmText(this, L.W / 2, L.H / 2 - 8, 'DATA ' + String(s.score).padStart(5, '0'), 2, 0xffd23f, 6002).setAlign('center');
-    var t3 = new BmText(this, L.W / 2, L.H / 2 + 10, 'BEST ' + String(this.hi).padStart(5, '0') + (s.score >= this.hi && s.score > 0 ? ' !' : ''), 1, 0xf4f6f8, 6002).setAlign('center');
-    var t4 = new BmText(this, L.W / 2, L.H / 2 + ph / 2 - 10, padMode() ? 'PRESS A TO REPLAY' : 'TAP OR PRESS A TO REPLAY', 1, 0x8c86c4, 6002).setAlign('center');
-    this.view.hud.over = [t1, t2, t3, t4, dim];
+    var t3 = new BmText(this, L.W / 2, L.H / 2 + 10, 'BEST ' + String(this.hi).padStart(5, '0') + (s.score >= this.hi && s.score > 0 ? '!' : ''), 1, 0xf4f6f8, 6002).setAlign('center');   // a new best: the mark sits tight on the digits (a space read as stray)
+    var t4 = new BmText(this, L.W / 2, L.H / 2 + ph / 2 - 10, padMode() ? 'PRESS A TO REPLAY' : 'TAP OR ENTER TO REPLAY', 1, 0x8c86c4, 6002).setAlign('center');
+    this.view.hud.over = [t1, t2, t3, t4, dim, panel];
     this.overDim = dim;
+  };
+  Seq.prototype.clearOver = function (){
+    // POLISH (D1): one place that tears the end panel down (texts, dim, background) - used by replay() and seek()
+    if (this.view && this.view.hud.over){ this.view.hud.over.forEach(function (o){ o.destroy(); }); this.view.hud.over = null; }
+    this.overDim = null;
+  };
+  Seq.prototype.clearFx = function (){
+    this.fx.forEach(destroyFxObj); this.fx = [];
   };
 
   // ---------------- input ----------------
@@ -834,9 +1001,9 @@
   };
   Seq.prototype.replay = function (){
     this.live = false; this.overShown = false;
-    if (this.view && this.view.hud.over){ this.view.hud.over.forEach(function (o){ if (o.c) o.c.destroy(); else o.destroy(); }); this.view.hud.over = null; }
-    this.fx.forEach(function (f){ if (f.obj){ if (f.obj.c) f.obj.c.destroy(); else if (f.obj.destroy) f.obj.destroy(); } }); this.fx = [];
-    this.sim = new SC.Sim(SC.SEED, SC.SCRIPT); this.evIdx = 0; this.acc = 0; this.hitstop = 0;
+    this.clearOver();                                                   // POLISH (D1): texts + dim + background, together
+    this.clearFx();
+    this.sim = new SC.Sim(SC.SEED, SC.SCRIPT); this.evIdx = 0; this.acc = 0; this.hitstop = 0; this.hitT = 0; this.vanFlashT = 0;
     this.paused = false; document.body.classList.remove('paused');
     if (this.view){ destroyView(this); buildView(this); refreshDeckIcons(); }
     AU.startEngine(); AU.play('resume', 0.4);
@@ -845,9 +1012,9 @@
     // test harness: rebuild the sim with the script and step to t; replay the last 1.2 s of events so pops show
     var s = new SC.Sim(SC.SEED, SC.SCRIPT);
     var guard = 0; while (s.t < t && !s.over && guard++ < 20000) s.step(STEP);
-    this.sim = s; this.live = false; this.overShown = false; this.paused = false; this.hitstop = 0; this.acc = 0;
-    if (this.view && this.view.hud.over){ this.view.hud.over.forEach(function (o){ if (o.c) o.c.destroy(); else o.destroy(); }); this.view.hud.over = null; }
-    this.fx.forEach(function (f){ if (f.obj){ if (f.obj.c) f.obj.c.destroy(); else if (f.obj.destroy) f.obj.destroy(); } }); this.fx = [];
+    this.sim = s; this.live = false; this.overShown = false; this.paused = false; this.hitstop = 0; this.acc = 0; this.hitT = 0; this.vanFlashT = 0; this.vt = t;
+    this.clearOver();
+    this.clearFx();
     // position every actor view first so event fx can find them, then replay events
     syncView(this, Math.round(t * 1000), true);
     this.consumeEvents(Math.max(0, t - 1.2));
@@ -860,6 +1027,8 @@
     document.body.classList.toggle('paused', on);
     var el = document.getElementById('pauseOverlay');
     if (el) el.style.display = on ? 'flex' : 'none';
+    // POLISH (D7): the hint names the input that is actually there - START on a pad, tap or Enter otherwise
+    var hint = document.getElementById('pauseHint'); if (hint) hint.textContent = pauseHintText();
     AU.setEngine(this.sim.v, this.sim.boostT > 0, !on); AU.play(on ? 'pause' : 'resume', 0.5);
     if (!on) this.clearHeld();
   };
@@ -878,7 +1047,9 @@
       kb.on('keydown-G', function (){ sc.toggleDebug(); }); kb.on('keydown-F2', function (){ sc.toggleDebug(); });
       kb.on('keydown-W', function (){ sc.goLive(); sc.keys.up = true; }); kb.on('keyup-W', function (){ sc.keys.up = false; });
       kb.on('keydown-S', function (){ sc.goLive(); sc.keys.down = true; }); kb.on('keyup-S', function (){ sc.keys.down = false; });
-      kb.on('keydown-Z', function (){ sc.press('A'); }); kb.on('keydown-SPACE', function (){ sc.press('A'); }); kb.on('keydown-ENTER', function (){ sc.press('A'); });
+      kb.on('keydown-Z', function (){ sc.press('A'); }); kb.on('keydown-SPACE', function (){ sc.press('A'); });
+      // POLISH (D7): Enter PAUSES and RESUMES a live run (the spec), and restarts only from the end panel
+      kb.on('keydown-ENTER', function (){ if (sc.sim.over){ sc.replay(); return; } sc.setPaused(!sc.paused); });
       kb.on('keydown-X', function (){ sc.press('B'); }); kb.on('keydown-SHIFT', function (){ sc.press('B'); });
       kb.on('keydown-P', function (){ sc.setPaused(!sc.paused); }); kb.on('keydown-ESC', function (){ sc.setPaused(!sc.paused); });
       kb.on('keydown-R', function (){ sc.replay(); });
@@ -899,11 +1070,13 @@
   Seq.prototype.update = function (time, delta){
     var dt = Math.min(delta, 100) / 1000;
     var stepped = false;
-    if (!this.paused && !this.frozen){
+    if (!this.paused) this.vt += dt;                                   // the fx clock (pops, flashes) runs on while paused = false, ended or not
+    // POLISH (D2): the run ENDS when it ends - the sim stops stepping behind the end panel (the timer used to drain to 0:00)
+    if (!this.paused && !this.frozen && !this.sim.over){
       if (this.hitstop > 0) this.hitstop -= dt;
       else {
         this.acc += dt; var n = 0;
-        while (this.acc >= STEP && n < 6){ this.applyInput(); this.sim.step(STEP); this.acc -= STEP; n++; stepped = true; }
+        while (this.acc >= STEP && n < 6 && !this.sim.over){ this.applyInput(); this.sim.step(STEP); this.acc -= STEP; n++; stepped = true; }
         if (stepped) this.consumeEvents();
       }
     }
@@ -939,19 +1112,30 @@
     var b = document.body;
     b.classList.add('sc');
     if (!document.getElementById('toolbar')){
+      // POLISH (D7): the dev chrome (REPLAY / DEBUG / FX / MUTE / FULLSCREEN + the LIVE/REPLAY readout) lives behind a small
+      // settings chip at the bottom-left of the play area; the same ids stay, so the test hooks and shortcuts are unchanged
       var tb = document.createElement('div'); tb.id = 'toolbar';
-      tb.innerHTML = '<button id="tbReplay" title="Replay sequence 01 (R)">REPLAY</button>' +
-        '<button id="tbDebug" title="Debug overlay: projection rows, hit footprints (D)">DEBUG</button>' +
+      tb.innerHTML = '<div id="settingsPanel">' +
+        '<button id="tbReplay" title="Replay sequence 01 (R)">REPLAY</button>' +
+        '<button id="tbDebug" title="Debug overlay: projection rows, hit footprints (G / F2)">DEBUG</button>' +
         '<button id="tbFx" class="on" title="Toggle effects: rain, spray, reflections">FX</button>' +
         '<button id="tbMute" title="Mute (M)">MUTE</button>' +
-        '<button id="tbFull" title="Fullscreen (F)">FULLSCREEN</button>' +
-        '<span id="status">SEQ 01 REPLAY</span>';
+        '<button id="tbFull" title="Fullscreen">FULLSCREEN</button>' +
+        '<span id="status">SEQ 01 REPLAY</span></div>' +
+        '<button id="tbGear" title="Settings" aria-label="Settings"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">' +
+        '<path fill="currentColor" d="M8 5.1A2.9 2.9 0 1 0 8 10.9 2.9 2.9 0 0 0 8 5.1zm0 4.6A1.7 1.7 0 1 1 8 6.3a1.7 1.7 0 0 1 0 3.4zm6.6-1.7l-1.4-.4a5 5 0 0 0-.4-1l.7-1.3a.7.7 0 0 0-.1-.8l-.9-.9a.7.7 0 0 0-.8-.1l-1.3.7a5 5 0 0 0-1-.4L9 .7A.7.7 0 0 0 8.3.2H7.1a.7.7 0 0 0-.7.5l-.4 1.4a5 5 0 0 0-1 .4l-1.3-.7a.7.7 0 0 0-.8.1l-.9.9a.7.7 0 0 0-.1.8l.7 1.3a5 5 0 0 0-.4 1l-1.4.4a.7.7 0 0 0-.5.7v1.2a.7.7 0 0 0 .5.7l1.4.4a5 5 0 0 0 .4 1l-.7 1.3a.7.7 0 0 0 .1.8l.9.9a.7.7 0 0 0 .8.1l1.3-.7a5 5 0 0 0 1 .4l.4 1.4a.7.7 0 0 0 .7.5h1.2a.7.7 0 0 0 .7-.5l.4-1.4a5 5 0 0 0 1-.4l1.3.7a.7.7 0 0 0 .8-.1l.9-.9a.7.7 0 0 0 .1-.8l-.7-1.3a5 5 0 0 0 .4-1l1.4-.4a.7.7 0 0 0 .5-.7V8.7a.7.7 0 0 0-.5-.7z"/></svg></button>';
       b.appendChild(tb);
-      document.getElementById('tbReplay').addEventListener('click', function (e){ e.preventDefault(); sc.replay(); });
+      // the chip and its panel sit OVER the canvas: keep their pointer events from reaching Phaser (a tap on the chip at the
+      // LOSE screen must open settings, not count as the 'tap anywhere to replay' on the dim layer underneath)
+      tb.addEventListener('pointerdown', function (e){ e.stopPropagation(); }); tb.addEventListener('pointerup', function (e){ e.stopPropagation(); });
+      document.getElementById('tbGear').addEventListener('click', function (e){ e.preventDefault(); e.stopPropagation(); b.classList.toggle('settings-open'); });
+      document.getElementById('tbReplay').addEventListener('click', function (e){ e.preventDefault(); b.classList.remove('settings-open'); sc.replay(); });
       document.getElementById('tbDebug').addEventListener('click', function (e){ e.preventDefault(); sc.toggleDebug(); });
       document.getElementById('tbFx').addEventListener('click', function (e){ e.preventDefault(); sc.toggleFx(); });
       document.getElementById('tbMute').addEventListener('click', function (e){ e.preventDefault(); sc.toggleMute(); });
       document.getElementById('tbFull').addEventListener('click', function (e){ e.preventDefault(); requestFullscreen(b); });
+      // a tap anywhere else closes the panel
+      root.addEventListener('pointerdown', function (e){ if (b.classList.contains('settings-open') && !tb.contains(e.target)) b.classList.remove('settings-open'); }, true);
     }
     if (!document.getElementById('deck')){
       var dk = document.createElement('div'); dk.id = 'deck';
@@ -961,7 +1145,7 @@
         '<button id="btnB" class="btn boost" aria-label="Boost"><svg viewBox="0 0 72 72"><circle class="track" cx="36" cy="36" r="33"/><circle class="ring" cx="36" cy="36" r="33"/></svg><img id="btnBIcon" class="icon" alt=""><span class="label">BOOST</span></button>' +
         '<button id="btnA" class="btn drop" aria-label="Drop probe"><svg viewBox="0 0 80 80"><circle class="track" cx="40" cy="40" r="37"/><circle class="ring" cx="40" cy="40" r="37"/></svg><img id="btnAIcon" class="icon" alt=""><span class="label">DROP</span></button>' +
         '</div>' +
-        '<button id="btnPause" aria-label="Pause">II</button>';
+        '<button id="btnPause" aria-label="Pause"></button>';   // the glyph is CSS (bars -> a play triangle when paused)
       b.appendChild(dk);
       bindDeck(sc, dk);
     }

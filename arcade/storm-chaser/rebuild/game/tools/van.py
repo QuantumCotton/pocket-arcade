@@ -111,16 +111,44 @@ def van_straight():
 
 def _steer(g, direction):
     """Turnaround from the master drawing.  direction -1 = steering LEFT: the body rolls right in a graded lean
-    (roof +2, doors +1, bumper planted) and a sliver of the lit RIGHT side shows; +1 = steering RIGHT (dark left side)."""
+    (roof gear +6, roof +5, doors +2, bumper planted) and the dark LEFT flank shows; +1 = steering RIGHT (lit right side).
+    POLISH: the lean is 2-3 px deeper at every tier (was roof +3 / doors +2), the exposed flank and the roof shoulder are
+    filled as graded side panels, and the widened far tyre shows a rubber tread face - so the pose reads at the 48 px view size."""
     out = [row[:] for row in g]
     dx = -direction
     for y in range(0, 46):
-        k = 3 if y < 22 else 2                 # roof leans 3 px, the doors 2 px, the bumper stays planted
+        k = 6 if y < 11 else (5 if y < 22 else 2)     # roof gear leans 6, the roof 5, the doors 2; the bumper stays planted
         for x in range(VW):
             sx = x - dx * k
             out[y][x] = g[y][sx] if 0 <= sx < VW else '.'
-    for y in range(22, 46):
-        out[y][4 if dx > 0 else 59] = 'k'
+    if dx > 0:
+        # steering LEFT: the dark left flank shows.  The body keeps its footprint (outline where it was), the roof's
+        # shaded shoulder fills the gap out to the body edge, and the clipped right-mirror fragments are cleared
+        for y in range(22, 46):
+            out[y][4] = 'k'; out[y][5] = 'D' if y > 30 else 'd'
+        for y in range(13, 21):
+            out[y][4] = 'k'; out[y][5] = 'C'; out[y][6] = 'C'; out[y][7] = 'C'; out[y][8] = 'C'; out[y][9] = 'c'
+        out[12][4] = 'k'
+        for x in range(5, 9):
+            out[12][x] = 'C'
+        out[12][9] = 'c'
+        for x in range(4, 9):
+            out[21][x] = 'k'
+        for y in (24, 25):
+            out[y][62] = '.'; out[y][63] = '.'
+    else:
+        # steering RIGHT: the lit right flank shows, the roof's lit shoulder fills the gap, the roof outline moves to the body edge
+        for y in range(22, 46):
+            out[y][59] = 'k'; out[y][58] = 'r' if y < 30 else 'd'
+        for y in range(13, 21):
+            out[y][53] = 'c'; out[y][54] = 'w'; out[y][55] = 'w'; out[y][56] = 'w'; out[y][57] = 'k'
+        for x in range(54, 57):
+            out[12][x] = 'w'
+        out[12][57] = 'k'
+        for x in range(54, 60):
+            out[21][x] = 'k'
+        for y in (24, 25):
+            out[y][0] = '.'
     # the tires pivot a little about their contact patch: their top rows shift 1 px toward the turn
     for (l, r) in ((8, 21), (42, 55)):
         for y in range(54, 63):
@@ -128,37 +156,23 @@ def _steer(g, direction):
             for x in range(l, r + 1):
                 out[y][x] = row[x + direction] if l <= x + direction <= r else ('k' if x in (l, r) else row[x])
     # ART-SPEC: the tyre on the turning side (the side that recedes) NARROWS; the far tyre WIDENS, showing its lit tread face
+    # (POLISH: the widened face is rubber with its lit rim, not the balloon blue the first pass used)
     if direction < 0:
         for y in range(54, 72):
             for x in (8, 9, 10):
                 out[y][x] = '.'
-            for x in (56, 57, 58):
-                out[y][x] = ('v' if y < 56 else 'U') if y < 70 else 'k'
+            out[y][11] = 'k'
+            for x in (55, 56):
+                out[y][x] = 'T' if y % 4 else 'g'
+            out[y][57] = 'g'; out[y][58] = 'k'
     else:
         for y in range(54, 72):
             for x in (53, 54, 55):
                 out[y][x] = '.'
-            for x in (5, 6, 7):
-                out[y][x] = ('v' if y < 56 else 't') if y < 70 else 'k'
-    if dx > 0:   # right side visible (lit)
-        for y in range(22, 46):
-            out[y][60] = 'r' if y < 30 else 'd'
-        for y in range(46, 49):
-            out[y][60] = 'm'
-        for y in range(49, 53):
-            out[y][60] = 'D'
-        for y in range(24, 27):                                     # right mirror hidden behind the body
-            out[y][60] = out[y][60]; out[y][61] = '.'; out[y][62] = '.'; out[y][63] = '.'
-        out[25][60] = 'k'; out[26][60] = 'k'
-    else:        # left side visible (away from the light)
-        for y in range(22, 46):
-            out[y][3] = 'D'
-        for y in range(46, 49):
-            out[y][3] = 'M'
-        for y in range(49, 53):
-            out[y][3] = 'D'
-        for y in range(24, 27):                                     # left mirror hidden
-            out[y][0] = '.'; out[y][1] = '.'; out[y][2] = '.'; out[y][3] = 'D' if y > 24 else 'D'
+            out[y][52] = 'k'
+            for x in (6, 7):
+                out[y][x] = 'T' if y % 4 else 'g'
+            out[y][5] = 'g'; out[y][4] = 'k'
     return out
 
 def grid_to_image(g):

@@ -8,7 +8,8 @@ from palette import *
 # (horizon 71, tires 156 -> roadH 85), road half-width 70 (tied to the play height), extra width = prairie.
 # ART-SPEC section 1: the same pixel scale per sim unit in both layouts (1 u = 100 px at the rest row); the wide art is
 # authored at 480 px (the widest viewport the spec allows before letterboxing) and the view crops it centred to the canvas.
-LAY = {'p': dict(W=192, H=276, horizon=102, roadH=122, rhw1=100, gapx=150),
+LAY = {'p': dict(W=240, H=276, horizon=102, roadH=122, rhw1=100, gapx=174),   # POLISH (D3/D6): authored 240 wide (the design is the centred 192; the extra 24 px a side is prairie) so a
+                                                                                 # 360-wide phone fills edge to edge at an integer zoom; the key light's gap keeps its 54 px offset from centre (96+54 -> 120+54)
        'w': dict(W=480, H=192, horizon=71, roadH=85, rhw1=100, gapx=374)}
 
 def sky_grad(L):

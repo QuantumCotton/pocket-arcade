@@ -44,28 +44,6 @@ PROBE_LAND = [             # squat orange tripod: a boxy sensor head on a short 
     '..kkk.......kkk...',
     '..................',
 ]
-HAIL_0 = [  # 9x9: an ice chunk with an ink outline so it reads over a grey funnel
-    '..kkkk...',
-    '.kIIIiik.',
-    'kIIiiiijk',
-    'kIiijjjjk',
-    'kIiijjjjk',
-    'kijjjjjjk',
-    '.kjjjjjk.',
-    '..kkkkk..',
-    '.........',
-]
-HAIL_1 = [
-    '.........',
-    '..kkkk...',
-    '.kiIIIik.',
-    'kjiIiijjk',
-    'kjjiijjjk',
-    'kjjjjjjjk',
-    '.kjjjjkk.',
-    '..kkkk...',
-    '.........',
-]
 HAIL_RING = [  # 28x12 ground telegraph ring: a bright dashed ellipse with a pale core, drawn ABOVE the van layer in play
     '............................',
     '........iIIIIIIi............',
@@ -166,14 +144,35 @@ HEART = [
     '..kHHk..',
     '...kk...',
 ]
-HEART_OFF = [
-    '.77..77.',
-    '78877887',
-    '78888887',
-    '78999987',
-    '.789997.',
-    '..7887..',
-    '...77...',
+HEART_OFF = [  # POLISH: an EMPTY heart - the HEART silhouette as a rose rim with a hollow interior (the sky shows through),
+    '.kk..kk.',  # so the slot reads as a heart that has been spent, not as a faint shield; the shine pixel echoes the full heart
+    'k3QkkQQk',
+    'kQ....Qk',
+    'kQ....Qk',
+    '.kQ..Qk.',
+    '..kQQk..',
+    '...kk...',
+]
+HEART_OFF_TABLE = {'k': 'ink', 'Q': 'hrtE', '3': 'hrtE3'}
+HAIL_0 = [  # 7x9: a jagged, asymmetric ice shard falling (bright top-left facet, dark underside, ink outline so it reads
+    '..i.i..',  # over a grey funnel) with the trailing streaks of its motion above it (the view adds three slanted dashes)
+    '...i...',
+    '.kIIIk.',
+    'kIIiiik',
+    'kIiijjk',
+    '.kijjk.',
+    '..kjjk.',
+    '...kk..',
+]
+HAIL_1 = [
+    '.i...i.',
+    '....i..',
+    '..kIIk.',
+    '.kjiIik',
+    'kjjiijk',
+    '.kjjjjk',
+    '..kjjk.',
+    '...kk..',
 ]
 DASH = [  # centre-line dash, 6 wide at the van's row (the last row is the shaded end)
     'dddddd',

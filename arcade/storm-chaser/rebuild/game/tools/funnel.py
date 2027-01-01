@@ -8,10 +8,13 @@ import math, random
 from palette import *
 
 # (top width, ground width) at d=1 in the portrait layout; ground width ~= the hit footprint (2*r*64 px)
-TIERS = [dict(top=72, bot=20, kink=2.2, twist=5.0, conc=1.5), dict(top=124, bot=36, kink=1.0, twist=6.5, conc=2.2), dict(top=160, bot=56, kink=0.7, twist=7.5, conc=1.9)]   # rope 3.6:1 / classic 3.4:1 / wedge 2.9:1
+# POLISH: the cloud-wide tops are slimmer than the first pass (72/124/160 -> 60/96/128) so a funnel that fills the
+# height of the frame keeps a taper (the view also caps the drawn top at 58% of the canvas width - see funnelGeom).
+TIERS = [dict(top=60, bot=20, kink=2.2, twist=5.0, conc=1.5), dict(top=96, bot=36, kink=1.0, twist=6.5, conc=2.2), dict(top=128, bot=56, kink=0.7, twist=7.5, conc=1.9)]   # rope 3:1 / classic 2.7:1 / wedge 2.3:1
 HEIGHT = 160          # at d=1 in the portrait layout: contact row 224, top 64 -> 38 px above the horizon, inside the cloud wall (lobes 13-25 px up)
 RAMP = ['fn0', 'fn1', 'fn2', 'fn3', 'fn4', 'fn5']
 THRESH = [-0.8, -0.35, 0.1, 0.5, 0.9]      # more of the body in the lit bands so the funnel reads over road and field
+NEAR_GAIN = 1.45      # POLISH: at the near LODs (s >= 0.9) the ribbon term is amplified so the rotation bands read at 1:1 on a phone
 
 def half_width(t, topW, botW, conc=2.2):
     a = botW + (topW - botW) * (1 - t) ** conc                # concave taper
@@ -67,9 +70,15 @@ def funnel_frame(tier, f, n, s):
             if au > 1.0:
                 row.append(None); continue
             theta = math.asin(min(1.0, au)) * (1 if u >= 0 else -1)
-            # helical ribbons: more twists near the ground (converging), curved by the azimuth mapping
             # helical ribbons (turn with the frame) + rolling bands (descend with the frame) + strong cylindrical shading
             sv = 1.0 * math.sin(3 * theta + T['twist'] * t - phi) + 0.9 * math.sin(t * 19.0 + theta * 0.6 + phi * 2.0 + 0.4 * math.sin(t * 7 + phi)) + 0.8 * math.sin(theta - 0.55)   # ribbons + rolling bands + a mild cylindrical shading (bands must show across the width)
+            if s >= 0.9:
+                # POLISH (near LODs): the ribbons carry the read at 1:1 - a stronger helix with a sharper (squared) profile,
+                # the rolling bands damped so they do not muddy it, and the whole signal stretched about its mean
+                rib = math.sin(3 * theta + T['twist'] * t - phi * 1.15)
+                roll = math.sin(t * 19.0 + theta * 0.6 + phi * 2.0 + 0.4 * math.sin(t * 7 + phi))
+                sv = 1.35 * (rib * (0.65 + 0.35 * abs(rib))) + 0.55 * roll + 1.05 * math.sin(theta - 0.55)
+                sv = (sv - 0.1) * NEAR_GAIN + 0.1
             if u > 0.55:
                 sv += 0.7 * (u - 0.55) / 0.45               # rim toward the mint gap (right)
             if u < -0.7:
@@ -193,12 +202,16 @@ def dust_frame(f, n, W=40, H=14):
                 if r > edge - 0.15:
                     c = 'dust1'
                 # lit rim: the top and right edge of the skirt catch the gap light, so the contact point reads on asphalt
-                if r > edge - 0.22 and (dx > 0.15 or dy < -0.15):
-                    c = 'dust3' if (x + y) % 2 == 0 else 'dust2'
+                # POLISH: a wider rim (0.34 of the radius) with a solid lit crown along the whole top, so a distant skirt still reads
+                if r > edge - 0.34 and (dx > -0.1 or dy < -0.1):
+                    c = 'dust3' if (x + y) % 2 == 0 or dy < -0.45 else 'dust2'
+                if dy < -0.62 and r > edge - 0.4:
+                    c = 'dust3'
                 img.putpixel((x, y), P[c][:3] + (230 if r > edge - 0.15 else 255,))
-    for i in range(3):
-        xx = int(W * 0.46 + math.cos(phi + i * 2.1) * W * 0.5)
-        yy = int(H * 0.6 + math.sin(phi + i * 2.1) * 3)
+    for i in range(6):                                   # flecks thrown off the crown, rotating with the frame
+        ang = phi * 1.3 + i * 1.05
+        xx = int(W * 0.46 + math.cos(ang) * W * (0.2 + 0.3 * (i % 2)))
+        yy = int(H * 0.3 - abs(math.sin(ang)) * H * 0.3 - (i % 3))
         if 0 <= xx < W and 0 <= yy < H and img.getpixel((xx, yy))[3] == 0:
-            img.putpixel((xx, yy), P['dust2'][:3] + (200,))
+            img.putpixel((xx, yy), P['dust3' if i % 2 else 'dust2'][:3] + (220,))
     return img

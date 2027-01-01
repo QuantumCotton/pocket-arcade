@@ -17,6 +17,23 @@ def build_frames():
     # ---- the hero ----
     v, vl, vr = S.van_images()
     F['van_straight'], F['van_left'], F['van_right'] = v, vl, vr
+    # POLISH: the hit flash - the van's silhouette in HOT WHITE, swapped in for 2 frames when a hailstone / funnel connects
+    # (the first pass used the tail-light cream, which the damage tint then turned salmon: it read as paint, not as a flash)
+    hit = new(v.width, v.height)
+    vp = v.load()
+    for y in range(v.height):
+        for x in range(v.width):
+            if vp[x, y][3] > 0:
+                hit.putpixel((x, y), P['white'])
+    F['van_hit'] = hit
+    # POLISH: the dish glow - a soft mint bloom added over the roof dish when DROP is ready (the dish is the probe's launcher)
+    glow = new(20, 14)
+    for y in range(14):
+        for x in range(20):
+            dd = ((x + 0.5 - 10) / 10.0) ** 2 + ((y + 0.5 - 7) / 7.0) ** 2
+            if dd <= 1.0:
+                glow.putpixel((x, y), P['cy1'][:3] + (int(235 * (1 - dd) ** 1.2),))
+    F['dish_glow'] = glow
     F['van_shadow'] = shadow_ellipse(46, 10)
     F['shadow_s'] = shadow_ellipse(12, 4)
     F['shadow_m'] = shadow_ellipse(22, 6)
@@ -104,8 +121,10 @@ def build_frames():
     F['road_p'], F['road_w'] = WD.road_base(Lp), WD.road_base(Lw)
     F['road_near_p'] = F['road_p'].crop((0, F['road_p'].height - 8, F['road_p'].width, F['road_p'].height))   # the nearest rows, tiled under the portrait-pad ground
     # ---- funnel family ----
+    # POLISH: a fifth LOD (l4) authored at 1.25x for the NEAR range (a funnel filling the frame height), so it is drawn at
+    # ~1:1 instead of an upscaled l0; the view picks it when the drawn scale exceeds 1.05 (see lodFor)
     for tier in range(3):
-        for lod, s in enumerate((1.0, 0.75, 0.5, 0.35)):
+        for lod, s in enumerate((1.0, 0.75, 0.5, 0.35, 1.25)):
             for f in range(8):
                 F['funnel_t%d_l%d_%d' % (tier, lod, f)] = FN.funnel_frame(tier, f, 8, s)
     for f in range(4):
@@ -115,7 +134,7 @@ def build_frames():
         F['dust_%d' % f] = FN.dust_frame(f, 3)
     # ---- HUD ----
     F['heart'] = from_rows(S.HEART)
-    F['heart_off'] = from_rows(S.HEART_OFF)
+    F['heart_off'] = from_rows(S.HEART_OFF, S.HEART_OFF_TABLE)
     F['radar_face'] = WD.radar_face(22)
     F['sweep'] = WD.sweep(20)
     F['blip'] = from_rows(S.BLIP)
@@ -126,7 +145,7 @@ def build_frames():
         F['f_' + ch] = WD.font_glyph(ch)
     return F
 
-def pack(F, W=2048, H=1024):
+def pack(F, W=2048, H=1280):          # POLISH: 1280 rows - the near-LOD funnel set (24 frames at 200 px) needs the room
     items = sorted(F.items(), key=lambda kv: (-kv[1].height, -kv[1].width, kv[0]))
     canvas = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     frames = {}
@@ -152,13 +171,14 @@ def pack(F, W=2048, H=1024):
 
 def contact_sheet(F, path):
     groups = [
-        ('VAN - model sheet (48x52 source px, rear view; straight / left-steer / right-steer) + contact shadow',
-         ['van_straight', 'van_left', 'van_right', 'van_shadow'], 4),
+        ('VAN - model sheet (48x52 source px, rear view; straight / left-steer / right-steer) + hit flash, dish glow, contact shadow',
+         ['van_straight', 'van_left', 'van_right', 'van_hit', 'dish_glow', 'van_shadow'], 6),
         ('PROBE - orange tripod: tumble out the back > land > armed (cyan arcs pulse) > LOCK (contact within 6 m) > quiet miss; pulse dot flies to the radar',
-         ['probe_fall0', 'probe_fall1', 'probe_land', 'probe_armed0', 'probe_armed1', 'probe_armed2', 'probe_lock0', 'probe_lock1', 'probe_quiet', 'pulse_dot'], 4),
-        ('FUNNEL - tier 0 rope / 1 classic / 2 wedge, 8 rotating ribbon frames (LOD 1 shown), scud pendant, pre-touchdown whirl, dust cloud, debris',
+         ['probe_fall0', 'probe_fall1', 'probe_land', 'probe_armed0', 'probe_armed1', 'probe_armed2', 'probe_lock0', 'probe_lock1', 'probe_quiet', 'pulse_dot'], 5),
+        ('FUNNEL - tier 0 rope / 1 classic / 2 wedge, 8 rotating ribbon frames (LOD 1 shown), the NEAR LOD (l4, authored 1.25x), scud pendant, pre-touchdown whirl, dust cloud, debris',
          ['funnel_t0_l0_0', 'funnel_t0_l0_2', 'funnel_t0_l0_4', 'funnel_t0_l0_6', 'funnel_t1_l0_0', 'funnel_t1_l0_1', 'funnel_t1_l0_2', 'funnel_t1_l0_3',
           'funnel_t1_l0_4', 'funnel_t1_l0_5', 'funnel_t1_l0_6', 'funnel_t1_l0_7', 'funnel_t2_l0_0', 'funnel_t2_l0_2', 'funnel_t2_l0_4', 'funnel_t2_l0_6',
+          'funnel_t0_l4_0', 'funnel_t1_l4_0', 'funnel_t2_l4_0',
           'scud_0', 'scud_1', 'scud_2', 'scud_3', 'whirl_0', 'whirl_1', 'whirl_2', 'whirl_3', 'dust_0', 'dust_1', 'dust_2', 'debris0', 'debris1'], 8),
         ('HAIL - stone tumbles, ground ring grows as it falls, splash on impact',
          ['hail0', 'hail1', 'hail_ring', 'splash0', 'splash1', 'splash2'], 6),

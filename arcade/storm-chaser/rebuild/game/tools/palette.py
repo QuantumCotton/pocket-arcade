@@ -43,7 +43,8 @@ P = {  # name -> rgba
     'sun0':     hx('B3541E'), 'sun1': hx('FFA62B'), 'sun2': hx('FFD23F'), 'sun3': hx('FFF3B0'),
     'bal0':     hx('1F5F7A'), 'bal1': hx('38B6E0'), 'bal2': hx('D8F4FF'), 'sonde': hx('7E6B4F'),
     # hud + deck
-    'hrt':      hx('E84855'), 'hrtD': hx('A32A38'), 'hrtL': hx('FFA0A8'), 'hrtOff': hx('3A2A3A'), 'hrtOff2': hx('2A1E2E'),
+    'hrt':      hx('E84855'), 'hrtD': hx('A32A38'), 'hrtL': hx('FFA0A8'),    'hrtOff': hx('3A2A3A'), 'hrtOff2': hx('2A1E2E'),
+    'hrtE':    hx('B84A56'), 'hrtE2':  hx('241620'), 'hrtE3': hx('E08890'),          # POLISH: the empty heart's rim / hollow / shine
     'wood3':    hx('3A2A1E'),
     'txt':      hx('F4F6F8'), 'txtD': hx('0F0D18'), 'tim': hx('BFE8FF'), 'timHot': hx('FF6A5A'),
     'rad0':     hx('0D1F14'), 'rad1': hx('1B3A26'), 'rad2': hx('2E8B57'), 'rad3': hx('38DF6D'), 'rad4': hx('7CFFB0'),
