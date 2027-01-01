@@ -1,0 +1,9 @@
+{
+  "slug": "cipher-crack",
+  "title": "Cipher Crack",
+  "maker": "Cipher",
+  "category": "learning",
+  "description": "Spin the secret letter wheel and match symbols to letters to crack hidden words code by code.",
+  "orientation": "portrait",
+  "icon": "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='10' fill='%2312122b'/><circle cx='32' cy='34' r='24' fill='%231c1c3c' stroke='%233d3d72' stroke-width='3'/><circle cx='32' cy='34' r='16' fill='%2314142c' stroke='%232c2c58' stroke-width='2'/><text x='32' y='14' font-family='monospace' font-size='9' fill='%23ffd23f' text-anchor='middle'>A</text><text x='32' y='38' font-family='monospace' font-size='11' fill='%235fd3f2' text-anchor='middle'>CR</text><path d='M32 42 l6 6 -6 6 -6-6z' fill='%23ffd23f'/></svg>"
+}

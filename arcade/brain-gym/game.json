@@ -1,0 +1,9 @@
+{
+  "slug": "brain-gym",
+  "title": "Brain Gym",
+  "maker": "Braincheck",
+  "category": "learning",
+  "description": "Train your brain: repeat memory patterns, solve fast math, and spot the odd shape to build a streak.",
+  "orientation": "portrait",
+  "icon": "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='12' fill='%230b0f2a'/><ellipse cx='23' cy='32' rx='16' ry='17' fill='%23ff8fb5'/><ellipse cx='41' cy='32' rx='16' ry='17' fill='%23ff8fb5'/><ellipse cx='23' cy='29' rx='11' ry='11' fill='%23ffb3cd'/><ellipse cx='41' cy='29' rx='11' ry='11' fill='%23ffb3cd'/><path d='M17 36a6 6 0 0 0 12 0' stroke='%23c2557e' stroke-width='2.5' fill='none' stroke-linecap='round'/><path d='M35 36a6 6 0 0 0 12 0' stroke='%23c2557e' stroke-width='2.5' fill='none' stroke-linecap='round'/><circle cx='36' cy='18' r='3' fill='%23ffd60a'/><rect x='27' y='47' width='10' height='6' rx='2' fill='%23f4a3c0'/></svg>"
+}

@@ -1,0 +1,1121 @@
+<!-- reference: Game Boy Color-era first-party virtual pet — Kenney Tiny Dungeon stone den at 3x, chunky kit animal FACES at 3x over drawn pixel torsos with feet and a floor shadow (the kit animal pack ships round faces only), kit pixel buttons, bouncy Back/Cubic tweens, every tap answered with a sound, a particle and a number. -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Pocket Pals — Virtual Pet</title>
+<style>
+  html,body{margin:0;padding:0;background:#0b0a12;height:100%;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+  #game{width:100%;height:100%}
+  canvas{image-rendering:pixelated;image-rendering:crisp-edges}
+  #fatal{color:#fff;font:bold 16px monospace;padding:24px;line-height:1.5}
+  /* kit font, self-hosted next to the other assets — zero third-party origins */
+  @font-face{font-family:"Kenney Future Narrow";src:url("assets/fonts/KenneyFutureNarrow.ttf") format("truetype");font-display:swap}
+</style>
+<script src="assets/phaser.min.js"></script>
+<script src="assets/gamepad.js"></script>
+</head>
+<body>
+<div id="game"></div>
+<script>
+'use strict';
+// ===================== POCKET PALS — Phaser 3 overhaul =====================
+const PW = 390, PH = 760;     // portrait base — touch: the original game
+const LW = 844, LH = 390;     // landscape base — controller: no deck, the room fills the phone
+let W = PW, H = PH;           // the live size: setLandscape() sets it, then the scene rebuilds at it
+const SAVE_KEY = 'pocketpals_save_v2';
+const FONT = '"Kenney Future Narrow", "Courier New", Courier, monospace';
+const RM = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+// the pet's feet line lives in each layout (L.floorY): 506 in portrait — 2 px above the rug's top edge (508) so the whole animal
+// draws above the rug; 324 in landscape, the same 2 px over its rug (326)
+const PET_SCALE = 3;
+const BODY_LIFT = 16 * PET_SCALE;   // the head rides 16 source rows above the feet line; the drawn torso fills that space under it
+
+// Tiny Dungeon packed tile index = row*12 + col.  (verified against the tile sheet)
+const TILE = { wall: 13, floor: 1, rug: 37 };
+
+// Kenney Generic Items atlas frames (items.xml names).  ATLAS MAP — verified by contact sheet.
+const FR = {
+  food:   'genericItem_color_043',   // apple / snack
+  ball:   'genericItem_color_090',   // ball
+  moon:   'genericItem_color_096',   // moon / zzz
+  clean:  'genericItem_color_159',   // soap / drop
+  energy: 'genericItem_color_089',   // bolt
+  fun:    'genericItem_color_092',   // star
+};
+
+// body = the drawn torso under each kit face: fill (torso), belly (patch, null = none), feet — numeric colours (see the pat() note)
+const PETS = {
+  penguin:{ id:'penguin', name:'PIP',   tex:'pet-penguin', w:48, h:48, a:{ hat:[24,6],  crown:[24,3],  glasses:[24,22], bow:[35,12], scarf:[24,31], cape:[24,34] }, body:{ fill:0x355965, belly:0xf2f9fa, feet:0xfe9800 } },
+  panda:   { id:'panda',    name:'MOCHI', tex:'pet-panda',   w:57, h:48, a:{ hat:[28,6],  crown:[28,3],  glasses:[28,22], bow:[41,12], scarf:[28,31], cape:[28,34] }, body:{ fill:0xfefefe, belly:null,      feet:0x272626 } },
+  monkey:  { id:'monkey',   name:'BANJO', tex:'pet-monkey',  w:58, h:48, a:{ hat:[29,9],  crown:[29,5],  glasses:[29,24], bow:[42,14], scarf:[29,33], cape:[29,36] }, body:{ fill:0xa16639, belly:0xbe8458, feet:0x5c3a1e } },
+  parrot:  { id:'parrot',   name:'KIWI',  tex:'pet-parrot',  w:48, h:48, a:{ hat:[24,5],  crown:[24,2],  glasses:[25,19], bow:[35,11], scarf:[24,29], cape:[24,32] }, body:{ fill:0xd12f07, belly:null,      feet:0xfe9800 } },
+};
+const PET_IDS = Object.keys(PETS);
+
+const ACC = [
+  { id:'hat',     slot:'head', name:'PARTY HAT', price:15, tex:'acc-hat' },
+  { id:'bow',     slot:'ear',  name:'RIBBON',    price:15, tex:'acc-bow' },
+  { id:'glasses', slot:'face', name:'GLASSES',   price:25, tex:'acc-glasses' },
+  { id:'scarf',   slot:'neck', name:'SCARF',     price:30, tex:'acc-scarf' },
+  { id:'cape',    slot:'back', name:'HERO CAPE', price:45, tex:'acc-cape' },
+  { id:'crown',   slot:'head', name:'CROWN',     price:80, tex:'acc-crown' },
+];
+const TRICKS = [
+  { id:'jump',   name:'JUMP',     glyph:'g-jump' },
+  { id:'spin',   name:'SPIN',     glyph:'g-spin' },
+  { id:'dance',  name:'DANCE',    glyph:'g-dance' },
+  { id:'sing',   name:'SING',     glyph:'g-sing' },
+  { id:'flip',   name:'BACKFLIP', glyph:'g-flip' },
+  { id:'wiggle', name:'WIGGLE',   glyph:'g-wiggle' },
+];
+const METER_DEF = [
+  { k:'food',   icon:FR.food,   col:0xf27f2a },
+  { k:'fun',    icon:FR.fun,    col:0xff5fa2 },
+  { k:'energy', icon:FR.energy, col:0x7ed957 },
+  { k:'clean',  icon:FR.clean,  col:0x5ec8ff },
+];
+const DECAY = { food:0.28, fun:0.33, energy:0.19, clean:0.21 };   // meter points per real second
+const SOUNDS = ['buy','click','click2','coin','fanfare','glass','high','laser','low','powerup','punch','soft','splash','step','switch','tap','tone','whoosh','wood'];
+
+// ---------------------------- save state ----------------------------
+const S = { v:2, pet:null, coins:12, m:{food:80,fun:70,energy:90,clean:100}, owned:[], worn:[], muted:false, last:Date.now() };
+let dirty = false;
+function markDirty(){ dirty = true; }
+function save(){ S.last = Date.now(); try{ localStorage.setItem(SAVE_KEY, JSON.stringify(S)); }catch(e){} dirty = false; }
+function applyOffline(){
+  const sec = Math.max(0, (Date.now() - (S.last||Date.now())) / 1000);
+  for (const k in DECAY){ S.m[k] = Math.max(5, S.m[k] - DECAY[k]*sec); }
+  S.last = Date.now();
+}
+function loadState(){
+  try{
+    const d = JSON.parse(localStorage.getItem(SAVE_KEY));
+    if (d && d.v === 2){
+      Object.assign(S, d);
+      S.m = Object.assign({food:80,fun:70,energy:90,clean:100}, d.m||{});
+      S.owned = Array.isArray(d.owned) ? d.owned : [];
+      S.worn  = Array.isArray(d.worn)  ? d.worn  : [];
+    } else {
+      // best-effort: carry coins/pet over from the classic build's save, whatever it called itself
+      for (let i=0; i<localStorage.length; i++){
+        const k = localStorage.key(i);
+        if (!/pals|tamago|pocket/i.test(k)) continue;
+        try{ const o = JSON.parse(localStorage.getItem(k)); if (!o) continue;
+          if (typeof o.coins === 'number') S.coins = o.coins;
+          const p = String(o.pet || o.pal || o.kind || '');
+          if (PETS[p]) S.pet = p;
+        }catch(e){}
+      }
+    }
+  }catch(e){}
+  if (!PETS[S.pet]) S.pet = null;
+  applyOffline();
+}
+
+// ---------------------------- small helpers ----------------------------
+function tx(sc, x, y, str, size, color, opts){
+  const t = sc.add.text(x, y, str, Object.assign({ fontFamily:FONT, fontSize:size+'px', fontStyle:'normal', color:color }, opts||{})).setOrigin(0.5);
+  t.setShadow(1, 2, '#000000', 0, true, true);
+  return t;
+}
+function panel(sc, x, y, w, h, key, depth){
+  const n = sc.add.nineslice(x, y, key||'ui-grey', undefined, w, h, 12, 12, 12, 12);
+  if (depth !== undefined) n.setDepth(depth);
+  return n;
+}
+function frame(name){
+  if (!name || !window.game) return null;
+  const t = game.textures.get('items');
+  if (!t || t.key !== 'items') return null;
+  if (t.has(name)) return name;
+  if (t.has(name + '.png')) return name + '.png';
+  return null;
+}
+function itemIcon(sc, name, box){
+  const f = frame(name);
+  if (!f) return sc.add.image(0,0,'px').setScale(box/4).setTint(0xffffff);
+  const img = sc.add.image(0,0,'items', f);
+  const mw = Math.max(img.frame.width, img.frame.height);
+  const r = box / mw;
+  const s = r >= 1.75 ? 2 : (r >= 0.92 ? 1 : r);
+  img.setScale(s);
+  return img;
+}
+function kitButton(sc, x, y, color, o){
+  o = o || {};
+  const scale = o.scale || 1.5, size = Math.round(48*scale);
+  const c = sc.add.container(x, y);
+  const b = sc.add.image(0,0,'ui-'+color).setScale(scale);
+  c.btn = b;
+  const items = [b];
+  const hasTop = !!(o.icon || o.tex);
+  const topY = o.label ? (o.topY == null ? -6 : o.topY) : 0;
+  if (o.icon){ const ic = itemIcon(sc, o.icon, o.iconBox || 44); ic.setPosition(0, topY); items.push(ic); }
+  if (o.tex){ const t = sc.add.image(0, topY, o.tex).setScale(o.texScale == null ? 2 : o.texScale); if (o.texTint) t.setTint(o.texTint); c.texImg = t; items.push(t); }
+  // label ink is read from o.textColor; o.color is the button FACE key, never the text colour (ink passes AA on all five kit faces; white does not)
+  if (o.label){ items.push(tx(sc, 0, hasTop ? (o.labelY == null ? 15 : o.labelY) : 0, o.label, o.fontSize || 12, o.textColor || '#1a1626').setShadow(0,0,'#000000',0,false,false)); }
+  c.add(items);
+  c.setSize(size, size);
+  if (o.onClick){
+    c.setInteractive({ useHandCursor:true });
+    c.on('pointerdown', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); sc.lastStop = sc.time.now; b.setTexture('ui-'+color+'_pressed'); c.setScale(0.92); sfx(sc,'tap',0.45); });
+    const up = ()=>{ b.setTexture('ui-'+color); c.setScale(1); };
+    c.on('pointerup', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); up(); o.onClick(); });
+    c.on('pointerout', up);
+  }
+  return c;
+}
+function sfx(sc, key, vol){
+  if (S.muted) return;
+  try{ if (sc.sound.get('s-'+key)) sc.sound.play('s-'+key, { volume: vol == null ? 0.7 : vol }); }catch(e){}
+}
+function burst(sc, tex, x, y, n, cfg){
+  cfg = cfg || {};
+  const e = sc.add.particles(0, 0, tex, Object.assign({ speed:{min:50,max:150}, lifespan:{min:300,max:650}, scale:{start:1,end:0}, gravityY:250, emitting:false }, cfg)).setDepth(60);
+  e.explode(RM ? Math.max(1, n >> 1) : n, x, y);
+  sc.time.delayedCall(900, ()=>e.destroy());
+  return e;
+}
+function flash(sc){ if (!RM) sc.cameras.main.flash(180, 255, 255, 255); }
+function shake(sc){ if (!RM) sc.cameras.main.shake(140, 0.006); }
+function hitStop(sc, ms){ sc.tweens.pauseAll(); sc.time.delayedCall(ms, ()=>sc.tweens.resumeAll()); }
+function pop(sc, x, y, str, color){
+  const t = tx(sc, x, y, str, 16, color || '#ffffff').setDepth(150).setScale(0.5);
+  sc.tweens.add({ targets:t, scale:1, duration:160, ease:'Back.easeOut' });
+  sc.tweens.add({ targets:t, y:y-46, alpha:0, duration:750, ease:'Cubic.easeOut', onComplete:()=>t.destroy() });
+}
+
+// ---------------------------- controller = widescreen ----------------------------
+// Chris's rule, one part for every game: a pad connects → landscape base, no deck, fullscreen; it disconnects → the touch layout is back.
+// Each scene reads PAD.mode in create() through these layouts.  The PORTRAIT numbers are the original game's, untouched; the landscape
+// numbers are the same room rebuilt wide — the five actions in a column on the right, the closet a centred panel.
+function padMode(){ return !!(window.PAD && PAD.mode === 'pad'); }
+function setLandscape(on){
+  W = on ? LW : PW; H = on ? LH : PH;
+  // setGameSize, not resize: in Phaser 3.90 resize() leaves the FIT display size at the old base (measured: 200x390 after resize+refresh)
+  try { window.game.scale.setGameSize(W, H); } catch (e) {}
+  // rebuild the live scene(s) at the new size — state lives in S, so nothing is lost; Preload finishes on its own
+  window.game.scene.getScenes(true).forEach(sc=>{ if (sc.sys.settings.key !== 'Preload') sc.scene.restart(); });
+}
+function titleLayout(){
+  if (!padMode()) return { W:PW, H:PH, wall:{ x:195, y:300, w:390, h:600 }, lineY:600, floor:{ x:195, y:680, w:390, h:160 },
+    logo:{ x:195, y:170 }, pocketY:128, palsY:176, subY:214, hero:{ x:195, y:452 }, heartY:400, promptY:570, instrY:[620, 642], creditY:738,
+    chooseY:326, cards:{ x0:195, y:440, dx:86 }, burstY:380 };
+  // logo and the words on the left, the hero and the pal cards on the right — the floor line drops to 292
+  return { W:LW, H:LH, wall:{ x:422, y:145, w:844, h:290 }, lineY:292, floor:{ x:422, y:342, w:844, h:96 },
+    logo:{ x:180, y:118 }, pocketY:76, palsY:124, subY:162, hero:{ x:640, y:326 }, heartY:274, promptY:246, instrY:[292, 314], creditY:368,
+    chooseY:216, cards:{ x0:640, y:300, dx:86 }, burstY:290 };
+}
+function playLayout(){
+  if (!padMode()) return { W:PW, H:PH, floorY:506, homeX:195, walkMin:70, walkMax:320,
+    wall:{ x:195, y:290, w:390, h:380 }, baseY:482, floor:{ x:195, y:560, w:390, h:148 }, rug:{ x:195, y:540, w:192, h:64 },
+    win:{ x:300, y:210 }, poster:{ x:86, y:215 }, zone:{ x:195, y:367, w:390, h:534 },
+    coin:{ x1:50, x2:340, y1:140, y2:430 }, feed:{ x1:60, x2:330 }, ball:{ x1:50, x2:340 },
+    hud:{ nameX:195, sndX:358, meters:{ x0:14, dx:92 } }, hint:null,
+    deck:true, deckPanel:{ x:195, y:698, w:390, h:124 }, btns:{ x0:39, dx:78, y:676 }, floorHint:{ x:195, y:725 },
+    sheetPet:{ x:195, y:336 },
+    sheet:{ top:360, w:390, h:400, title:{ x:195, y:386 }, coins:{ ix:34, tx:48, y:386 }, close:{ x:362, y:386 }, tabs:{ x1:115, x2:275, y:430, scale:1.5 }, cards:{ x0:195, dx:120, y0:524, dy:146 } } };
+  // the room fills the screen: wall 100..304, floor 304..390, pet feet on 324; the meters move to the right of the top bar
+  return { W:LW, H:LH, floorY:324, homeX:422, walkMin:80, walkMax:700,
+    wall:{ x:422, y:202, w:844, h:204 }, baseY:302, floor:{ x:422, y:347, w:844, h:86 }, rug:{ x:422, y:350, w:192, h:48 },
+    win:{ x:600, y:200 }, poster:{ x:120, y:200 }, zone:{ x:422, y:245, w:844, h:290 },
+    coin:{ x1:60, x2:690, y1:140, y2:280 }, feed:{ x1:60, x2:690 }, ball:{ x1:50, x2:690 },
+    hud:{ nameX:422, sndX:812, meters:{ x0:456, dx:96 } }, hint:{ x:632, y:26, text:'A TAP · B BACK · START PAUSE' },
+    deck:false, deckPanel:null, btns:{ x0:790, y0:134, dy:54, scale:1.25, iconBox:36, topY:-8, labelY:18, fontSize:11, column:{ x:790, y:242, w:100, h:284 } }, floorHint:null,
+    sheetPet:{ x:64, y:286 },
+    sheet:{ top:9, w:600, h:372, title:{ x:172, y:32 }, coins:{ ix:240, tx:254, y:32 }, close:{ x:690, y:32 }, tabs:{ x1:342, x2:502, y:36, scale:1.2 }, cards:{ x0:422, dx:130, y0:150, dy:118 } } };
+}
+
+// The hand: in controller mode the stick moves a pixel cursor and A taps through Phaser's own input pipeline — a synthetic mouse event
+// at the hand's position, so a pad tap fires exactly what a finger would (same hit test, same hover, same stopPropagation).
+function syn(sc, type, x, y, buttons){
+  const cv = window.game.canvas, r = cv.getBoundingClientRect(), gs = window.game.scale.gameSize;
+  cv.dispatchEvent(new MouseEvent(type, { bubbles:true, cancelable:true, view:window, button:0, buttons,
+    clientX:r.left + x * r.width / gs.width, clientY:r.top + y * r.height / gs.height }));
+}
+const Hand = {
+  attach(sc, x, y){
+    sc.padMode = padMode();
+    sc.hx = x; sc.hy = y; sc.hoverObj = null;
+    sc.ring = sc.add.rectangle(x, y, 10, 10, 0xffffff, 0.12).setStrokeStyle(2, 0xffffff).setDepth(999).setVisible(false);
+    sc.hand = sc.add.image(x, y, 'cursor').setOrigin(0, 0).setDepth(1000).setScale(2).setVisible(sc.padMode);
+    sc.handInit = sc.padMode;   // first update: one move at the start position, so the hover ring is right before the stick is touched
+    // the plugin-level over/out events pass an ARRAY of the objects that changed state (3.60+); the frame wants the top-most one
+    const go = (o)=>{ if (Array.isArray(o)) o = o[o.length - 1]; return (o && o.type) ? o : ((o && (o.object || o.gameObject)) || null); };
+    sc.input.on('pointerover', (p, o)=>{ sc.hoverObj = go(o); Hand.syncRing(sc); });
+    sc.input.on('pointerout', (p, o)=>{ const g = go(o); if (sc.hoverObj === g){ sc.hoverObj = null; Hand.syncRing(sc); } });
+  },
+  syncRing(sc){
+    const o = sc.padMode ? sc.hoverObj : null;   // the floor zone and the sheet backdrop are hover targets without a frame
+    if (!sc.ring || !o || o === sc.zone || o === sc.backdrop || !o.getBounds || !o.active || !o.visible){ if (sc.ring) sc.ring.setVisible(false); return; }
+    const b = o.getBounds();
+    sc.ring.setPosition(b.x + b.width/2, b.y + b.height/2).setSize(b.width + 8, b.height + 8).setVisible(true);
+  },
+  update(sc, dt){
+    if (!sc.padMode || !window.PAD) return;
+    const a = PAD.axis(), sp = 560 * (dt / 1000), L = sc.L;
+    const nx = Phaser.Math.Clamp(sc.hx + a.x * sp, 4, L.W - 4), ny = Phaser.Math.Clamp(sc.hy + a.y * sp, 4, L.H - 4);
+    if (sc.handInit || nx !== sc.hx || ny !== sc.hy){ sc.handInit = false; sc.hx = nx; sc.hy = ny; sc.hand.setPosition(nx, ny); syn(sc, 'mousemove', nx, ny, 0); }
+  },
+  tap(sc){ if (!sc.padMode) return; syn(sc, 'mousedown', sc.hx, sc.hy, 1); syn(sc, 'mouseup', sc.hx, sc.hy, 0); },
+  clear(sc){ sc.hoverObj = null; Hand.syncRing(sc); }
+};
+
+// ---------------------------- generated textures (zero-asset parts) ----------------------------
+function pat(g, rows, ox, oy, colors){
+  rows.forEach((row, y)=>{ for (let x=0; x<row.length; x++){ const c = colors[row[x]]; if (c){ g.fillStyle(c); g.fillRect(ox+x, oy+y, 1, 1); } } });
+}
+function makeTextures(sc){
+  if (sc.textures.exists('px')) return;
+  const g = sc.add.graphics();
+  g.fillStyle(0xffffff); g.fillRect(0,0,4,4); g.generateTexture('px',4,4); g.clear();
+  pat(g, ['..X..','.XXX.','XXXXX','.XXX.','..X..'], 0, 0, {X:'#ffffff'}); g.generateTexture('spark',5,5); g.clear();
+  pat(g, ['.XX.XX.','XXXXXXX','XXXXXXX','.XXXXX.','..XXX..','...X...'], 0, 0, {X:'#ff5fa2'}); g.generateTexture('heart',7,6); g.clear();
+  pat(g, ['......XX','......XX','......XX','......XX','......XX','..XXXXXX','.XXXXXXX','.XXXXXXX','..XXXXX.'], 0, 0, {X:'#ffffff'}); g.generateTexture('note',8,9); g.clear();
+  pat(g, [
+    '...######...','..#$$$$$$#..','.#$$++++$$#.','#$$+$$$$$$$#','#$$+$$$$$$$#','#$$$+$$$$$$#','#$$$$+$$$$$#',
+    '#$$$$$$$$$$#','#$$$$$$$$$$#','.#$$$$$$$$#.','..#$$$$$$#..','...######...'
+  ], 0, 0, {'#':'#b8860b','$':'#ffd23f','+':'#fff3b0'}); g.generateTexture('coin',12,12); g.clear();
+  pat(g, [
+    '..######..','.#$$$$$$#.','#$$+$$$$$#','#$$+$$$$$#','#$$$$$$$$#','#$$$$$$$$#','#$$$$$$$$#','#$$$$$$$$#','.#$$$$$$#.','..######..'
+  ], 0, 0, {'#':'#ffffff','$':'#9ad9ff','+':'#ffffff'}); g.generateTexture('bubble',10,10); g.clear();
+  g.fillStyle(0x000000);
+  [16,24,30,32,32,30,24,16].forEach((w,y)=>g.fillRect(16-w/2, y, w, 1));
+  g.generateTexture('shadow',32,8); g.clear();
+  // soft two-tone ground shadow for the Play pet (outer ring + darker core) — reads on the grey rug and the brown floor
+  g.fillStyle(0x000000, 0.5); [14,22,27,30,32,32,30,27,22,14].forEach((w,y)=>g.fillRect(16-w/2, y, w, 1));
+  g.fillStyle(0x000000, 0.5); [0,0,16,22,26,26,22,16,0,0].forEach((w,y)=>{ if (w) g.fillRect(16-w/2, y, w, 1); });
+  g.generateTexture('softshadow',32,10); g.clear();
+  // pixel fly, three 7x5 frames side by side (wings up / beside / below) — cut into frames in Preload.create
+  // numeric colours on purpose: this Phaser build's Graphics.fillStyle() renders CSS strings ('#e8f4ff') as black — see the pat() note in the report
+  pat(g, ['.W...W.','..W.W..','..BBB..','..BBB..','.......'], 0, 0, {W:0xe8f4ff,B:0x2b2140});
+  pat(g, ['.......','.W...W.','.WBBBW.','..BBB..','.......'], 7, 0, {W:0xe8f4ff,B:0x2b2140});
+  pat(g, ['.......','.......','..BBB..','.WBBBW.','.......'], 14, 0, {W:0xe8f4ff,B:0x2b2140});
+  g.generateTexture('fly',21,5); g.clear();
+  // speaker glyphs
+  pat(g, ['....X.........','...XX.........','..XXX.........','XXXXX.........','XXXXX...X.....','XXXXX....X....','XXXXX....X....','XXXXX....X....','XXXXX...X.....','XXXXX.........','..XXX.........','...XX.........'], 0, 0, {X:'#ffffff'}); g.generateTexture('g-sound',14,12); g.clear();
+  pat(g, ['....X.........','...XX.........','..XXX.........','XXXXX..R...R..','XXXXX...R.R...','XXXXX....R....','XXXXX...R.R...','XXXXX..R...R..','XXXXX.........','XXXXX.........','..XXX.........','...XX.........'], 0, 0, {X:'#ffffff',R:'#ff6b5b'}); g.generateTexture('g-mute',14,12); g.clear();
+  // accessories (1px source art, scaled with the pet)
+  for (let y=0; y<12; y++){ const w = 1 + Math.floor(y*0.75); g.fillStyle(y%3===0 ? 0xff8fab : 0xff5fa2); g.fillRect(6-Math.ceil(w/2), y+1, w, 1); }
+  g.fillStyle(0xffd93d); g.fillRect(4,0,4,2); g.fillRect(1,13,10,1);
+  g.generateTexture('acc-hat',12,14); g.clear();
+  g.fillStyle(0x2b2140); g.fillRect(0,0,6,5); g.fillRect(10,0,6,5); g.fillRect(6,2,4,1);
+  g.fillStyle(0xbfe8ff); g.fillRect(1,1,4,3); g.fillRect(11,1,4,3);
+  g.fillStyle(0xffffff); g.fillRect(1,1,1,1); g.fillRect(11,1,1,1);
+  g.generateTexture('acc-glasses',16,5); g.clear();
+  for (let y=0; y<7; y++){ const w = 4 - Math.abs(3-y); g.fillStyle(0xff5fa2); g.fillRect(4-w, y, w, 1); g.fillRect(7, y, w, 1); }
+  g.fillStyle(0xff8fab); g.fillRect(4,2,3,3);
+  g.generateTexture('acc-bow',11,7); g.clear();
+  g.fillStyle(0xe74c3c); g.fillRect(0,0,18,4); g.fillRect(11,4,5,4);
+  g.fillStyle(0xff6b5b); g.fillRect(0,1,18,1);
+  g.fillStyle(0xb83227); g.fillRect(12,8,1,1); g.fillRect(14,8,1,1); g.fillRect(16,8,1,1);
+  g.generateTexture('acc-scarf',18,9); g.clear();
+  // hero cape 40x24 at 1px source (re-cut for the drawn body: the old 20-wide cape hid entirely behind the 90px torso).
+  // Same palette and motifs as before — purple flare, light stripe, cyan collar bar, three studs — now flaring fast so its
+  // lower half outruns the torso and pools on the floor on both sides of the feet; rounded hem + a hem line and a fold so it
+  // reads as cloth, not a slab.  At 3x: 120 wide at the hem, 72 tall, hem 24 px below the feet.
+  const capeW = (y)=> 8 + Math.round(32*Math.pow(y/23, 0.4));
+  for (let y=0; y<21; y++){ const w = capeW(y); g.fillStyle(0x7a3b8f); g.fillRect(20-Math.ceil(w/2), y, w, 1); }
+  [[21,2],[22,4],[23,7]].forEach(([y, cut])=>{ const w = capeW(y) - cut; g.fillStyle(0x7a3b8f); g.fillRect(20-Math.ceil(w/2), y, w, 1); });
+  { const w = capeW(20); g.fillStyle(0x5e2c73); g.fillRect(20-Math.ceil(w/2), 20, w, 1); }   // hem line
+  g.fillStyle(0x9b59b6); g.fillRect(15, 2, 2, 19);                                          // highlight stripe
+  g.fillStyle(0x5e2c73); g.fillRect(30, 7, 1, 13);                                          // fold shadow
+  g.fillStyle(0x5ec8ff); g.fillRect(10, 0, 20, 2);                                          // collar bar
+  g.fillStyle(0xb83227); g.fillRect(22, 8, 1, 1); g.fillRect(25, 8, 1, 1); g.fillRect(28, 8, 1, 1);   // studs
+  g.generateTexture('acc-cape',40,24); g.clear();
+  g.fillStyle(0xffd93d); g.fillRect(0,0,2,5); g.fillRect(6,0,2,5); g.fillRect(12,0,2,5); g.fillRect(0,4,14,6);
+  g.fillStyle(0xe74c3c); g.fillRect(6,6,2,2);
+  g.generateTexture('acc-crown',14,10); g.clear();
+  // pet bodies, one texture per pet (the kit animal pack ships round faces only): 32x24 source art, bottom row = the feet line.
+  // rounded torso rows 0..19 (30 wide, cols 1..30), an optional belly patch, two 7x4 feet at rows 20..23 poking 1 px past the torso sides.
+  const RC = (r, d)=> d >= r ? 0 : [0,1,1,2,3][r-d];   // pixel-art corner inset for radius r at d rows from the edge
+  PET_IDS.forEach(id=>{
+    const b = PETS[id].body;
+    for (let y=0; y<20; y++){ const ins = Math.max(RC(4, y), RC(3, 19-y)); g.fillStyle(b.fill); g.fillRect(1+ins, y, 30-2*ins, 1); }
+    if (b.belly != null){ for (let y=0; y<10; y++){ const ins = Math.max(RC(2, y), RC(2, 9-y)); g.fillStyle(b.belly); g.fillRect(10+ins, 8+y, 12-2*ins, 1); } }
+    for (let y=20; y<24; y++){ const ins = y === 20 ? 1 : 0; g.fillStyle(b.feet); g.fillRect(ins, y, 7-2*ins, 1); g.fillRect(25+ins, y, 7-2*ins, 1); }
+    g.generateTexture('body-'+id, 32, 24); g.clear();
+  });
+  // closet hanger 12x9, ink silhouette (the generic-items kit has no hanger or shirt; ink reads on the red kit face like the label)
+  pat(g, ['....XX......','...X..X.....','......X.....','.....XX.....','....X..X....','...X....X...','..X......X..','.X........X.','.XXXXXXXXXX.'], 0, 0, {X:0x1a1626});
+  g.generateTexture('acc-hanger',12,9); g.clear();
+  // trick glyphs 16x16 (tinted on the cards)
+  pat(g, ['.......X........','......XXX.......','.....XXXXX......','....XXXXXXX.....','...XXXXXXXXX....','........X.......','........X.......','........X.......','........X.......','........X.......'], 0, 3, {X:'#ffffff'}); g.generateTexture('g-jump',16,16); g.clear();
+  for (let y=0; y<16; y++) for (let x=0; x<16; x++){ const dx=x-7.5, dy=y-7.5, d=Math.sqrt(dx*dx+dy*dy); if (d>=4.6 && d<=7.2){ const a=Math.atan2(dy,dx); if (!(a>-1.2 && a<-0.2)){ g.fillStyle(0xffffff); g.fillRect(x,y,1,1); } } }
+  pat(g, ['..XX','..X.','XXX.','XX..','.X..'], 10, 1, {X:'#ffffff'}); g.generateTexture('g-spin',16,16); g.clear();
+  pat(g, ['.....XXX','.....XXX','.....XXX','..XXXXX','.XXXXXX','.XXXXXX','..XXXX.'], 1, 4, {X:'#ffffff'});
+  pat(g, ['..............XX','..............XX','..............XX','..........XXXXX','........XXXXXXX','.........XXXXXXX','..........XXXXX.'], 0, 1, {X:'#ffffff'});
+  g.generateTexture('g-dance',16,16); g.clear();
+  pat(g, ['......XX','......XX','......XX','......XX','......XX','..XXXXX','.XXXXXX','.XXXXXX','..XXXX.'], 3, 3, {X:'#ffffff'});
+  pat(g, ['...X','....X','....X','...X'], 12, 6, {X:'#ffffff'});
+  g.generateTexture('g-sing',16,16); g.clear();
+  pat(g, ['....XXXXXXXX....','..XX........XX..','.X............X.','.X............X.','.X.....XX.....X.','.X....XXXX....X.','.X....XXXX....X.','.X.....XX.....X.','.X............X.','.X............X.','..XX........XX..','....XXXXXXXX....'], 0, 2, {X:'#ffffff'}); g.generateTexture('g-flip',16,16); g.clear();
+  for (let x=0; x<16; x++){ const y = 7 + Math.round(3*Math.sin(x/15*Math.PI*3)); g.fillStyle(0xffffff); g.fillRect(x, y, 1, 2); }
+  g.generateTexture('g-wiggle',16,16); g.clear();
+  // controller hand: 12x14 pixel arrow, white fill with an ink outline (reads on stone, floor and kit panels alike)
+  pat(g, ['X...........','XX..........','XWX.........','XWWX........','XWWWX.......','XWWWWX......','XWWWWWX.....','XWWWWWWX....','XWWWWWWWX...','XWWWWXXXXX..','XWWXWWX.....','XWX.XWWX....','XX..XWWX....','....XX......'], 0, 0, {X:0x1a1626,W:0xffffff});
+  g.generateTexture('cursor',12,14); g.clear();
+  g.destroy();
+}
+
+// ============================= PRELOAD =============================
+class Preload extends Phaser.Scene {
+  constructor(){ super('Preload'); }
+  preload(){
+    const g = this.add.graphics();
+    const label = tx(this, W/2, H/2-20, 'LOADING...', 14, '#ffffff');
+    const draw = (p)=>{ g.clear(); g.fillStyle(0x2a2440); g.fillRect(W/2-140, H/2+20, 280, 14); g.fillStyle(0x6d6488); g.fillRect(W/2-140, H/2+20, 280, 2); g.fillStyle(0xffd93d); g.fillRect(W/2-138, H/2+22, 276*p, 10); };
+    draw(0);
+    this.load.on('progress', draw);
+    PET_IDS.forEach(id=>this.load.image(PETS[id].tex, 'assets/pets/'+id+'.png'));
+    ['blue','green','grey','red','yellow'].forEach(c=>{ this.load.image('ui-'+c, 'assets/ui/'+c+'.png'); this.load.image('ui-'+c+'_pressed', 'assets/ui/'+c+'_pressed.png'); });
+    this.load.atlasXML('items', 'assets/items.png', 'assets/items.xml');
+    this.load.spritesheet('tiles', 'assets/tiles.png', { frameWidth:16, frameHeight:16 });
+    SOUNDS.forEach(k=>this.load.audio('s-'+k, 'assets/audio/'+k+'.ogg'));
+  }
+  create(){
+    makeTextures(this);
+    const ft = this.textures.get('fly'); [0,1,2].forEach(i=>ft.add(i, 0, i*7, 0, 7, 5));
+    this.anims.create({ key:'fly-buzz', frames:this.anims.generateFrameNumbers('fly', { frames:[0,1,2] }), frameRate:16, yoyo:true, repeat:-1 });
+    loadState();
+    // hold the title until the kit font is ready (1.5 s cap), so no text is ever baked in the fallback face
+    const go = ()=>this.scene.start('Title');
+    if (document.fonts && document.fonts.load){
+      Promise.race([ document.fonts.load('16px "Kenney Future Narrow"'), new Promise(r=>setTimeout(r, 1500)) ]).then(go, go);
+    } else go();
+  }
+}
+
+// ============================= TITLE =============================
+class Title extends Phaser.Scene {
+  constructor(){ super('Title'); }
+  create(){
+    this.L = titleLayout();
+    const L = this.L;
+    // no camera fade here on purpose: a fade that starts while the loop is paused shows a black title
+    this.started = false; this.pickedAt = -9999;
+    // den backdrop — untinted, exactly as lit as the Play room
+    this.add.tileSprite(L.wall.x, L.wall.y, L.wall.w, L.wall.h, 'tiles', TILE.wall);
+    this.add.tileSprite(L.floor.x, L.floor.y, L.floor.w, L.floor.h, 'tiles', TILE.floor);
+    this.add.rectangle(L.wall.x, L.lineY, L.wall.w, 4, 0x1a1626);
+    // logo on a kit panel (tall enough that the subtitle clears the bottom border)
+    panel(this, L.logo.x, L.logo.y, 330, 146);
+    panel(this, L.logo.x, L.logo.y, 318, 134, 'ui-blue');
+    tx(this, L.logo.x, L.pocketY, 'POCKET', 18, '#ffffff').setLetterSpacing(6);
+    tx(this, L.logo.x, L.palsY, 'PALS', 46, '#ffd93d').setLetterSpacing(4);
+    tx(this, L.logo.x, L.subY, 'VIRTUAL PET  ·  TAP ARCADE', 13, '#bfe8ff');
+    // the hero — the whole creature (drawn torso under the kit face) over a soft floor shadow
+    this.petC = this.add.container(L.hero.x, L.hero.y).setDepth(20);
+    this.petC.add(this.add.image(0, 4, 'softshadow').setScale(4, 1.6).setAlpha(0.5));
+    this.petImg = null;
+    if (S.pet) this.showPet(S.pet); else this.choose();
+    this.time.addEvent({ delay:2800, loop:true, callback:()=>{
+      if (!this.petImg) return;
+      if (Math.random() < 0.6) this.petImg.setFlipX(!this.petImg.flipX);
+      burst(this, 'heart', L.hero.x+Phaser.Math.Between(-40,40), L.heartY, 1, { speedY:{min:-80,max:-40}, speedX:{min:-15,max:15}, gravityY:-20, lifespan:1200, scale:{start:2,end:1} });
+    }});
+    // the one start prompt — blinks in both the choose and the picked state; it speaks the pad's language when a pad is on
+    this.startPrompt = tx(this, L.logo.x, L.promptY, padMode() ? 'A TAPS  ·  START BEGINS' : 'TAP A PAL TO START', 18, '#ffd93d').setLetterSpacing(2).setDepth(30);
+    this.tweens.add({ targets:this.startPrompt, alpha:0.15, duration:520, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
+    tx(this, L.logo.x, L.instrY[0], 'TAP YOUR PAL TO PET IT AND EARN COINS', 14, '#ffffff');
+    tx(this, L.logo.x, L.instrY[1], 'KEEP IT FED, PLAYED, RESTED AND CLEAN', 14, '#ffffff');
+    tx(this, L.logo.x, L.creditY, 'by Wozniak - Pocket Arcade', 13, '#ffffff').setShadow(1, 1, '#000000', 0, true, true);
+    // input
+    this.input.on('pointerdown', ()=>{ if (S.pet && this.time.now - this.pickedAt > 500) this.start(); });
+    if (this.input.keyboard){
+      ['A','ENTER','SPACE'].forEach(k=>this.input.keyboard.on('keydown-'+k, ()=>{ if (S.pet && this.time.now - this.pickedAt > 400) this.start(); }));
+    }
+    // controller: the hand starts over the first pal card; A taps what it hovers, START begins
+    this.bindPad(L.cards.x0 - 1.5*L.cards.dx, L.cards.y);
+  }
+  bindPad(hx, hy){
+    Hand.attach(this, hx, hy);
+    if (!window.PAD) return;
+    const un = [ PAD.on('A', ()=>Hand.tap(this)),
+                 PAD.on('START', ()=>{ if (S.pet && this.time.now - this.pickedAt > 400) this.start(); }) ];
+    this.events.once('shutdown', ()=>un.forEach(f=>f()));
+  }
+  update(time, dt){ Hand.update(this, Math.min(dt, 50)); }
+  showPet(id){
+    const d = PETS[id];
+    this.heroC = this.add.container(0, 0);   // torso + head bob and breathe as one creature
+    this.heroC.add(this.add.image(0, 0, 'body-'+id).setOrigin(0.5, 1).setScale(PET_SCALE));
+    this.petImg = this.add.image(0, -BODY_LIFT, d.tex).setOrigin(0.5, 1).setScale(PET_SCALE);
+    this.heroC.add(this.petImg);
+    this.petC.add(this.heroC);
+    this.petC.setScale(0.01);
+    this.tweens.add({ targets:this.petC, scale:1, duration:450, ease:'Back.easeOut' });
+    this.tweens.add({ targets:this.heroC, y:-4, duration:800, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
+    this.tweens.add({ targets:this.heroC, scaleX:0.985, scaleY:1.015, duration:900, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
+  }
+  choose(){
+    const L = this.L;
+    this.chooseTxt = tx(this, L.cards.x0, L.chooseY, 'CHOOSE YOUR PAL', 18, '#ffd93d');
+    this.pickers = [];
+    PET_IDS.forEach((id, i)=>{
+      const d = PETS[id], x = L.cards.x0 + (i-1.5)*L.cards.dx;
+      const c = this.add.container(x, L.cards.y).setDepth(20);
+      c.add(panel(this, 0, 0, 78, 104));
+      c.add(this.add.image(0, 38, d.tex).setOrigin(0.5, 1).setScale(1.4));
+      c.add(tx(this, 0, -36, d.name, 13, '#ffffff'));
+      c.setSize(78, 104).setInteractive({ useHandCursor:true });
+      c.on('pointerover', ()=>c.setScale(1.06));
+      c.on('pointerout', ()=>c.setScale(1));
+      c.on('pointerdown', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); this.pickedAt = this.time.now; this.pick(id); });
+      this.pickers.push(c);
+    });
+  }
+  pick(id){
+    sfx(this, 'fanfare', 0.7);
+    S.pet = id; S.owned = []; S.worn = []; S.m = { food:80, fun:80, energy:80, clean:80 }; save();   // a new pal starts every meter at 80
+    this.chooseTxt.destroy();
+    this.pickers.forEach(c=>this.tweens.add({ targets:c, alpha:0, y:c.y+30, duration:250, ease:'Cubic.easeIn', onComplete:()=>c.destroy() }));
+    this.time.delayedCall(260, ()=>{ this.showPet(id); burst(this, 'spark', this.L.hero.x, this.L.burstY, 14, { tint:[0xffd93f,0xff5fa2,0xffffff], speed:{min:60,max:160}, scale:{start:1.4,end:0}, lifespan:600 }); });
+  }
+  start(){
+    if (this.started) return;
+    this.started = true;
+    sfx(this, 'click', 0.6);
+    this.cameras.main.fadeOut(260, 0, 0, 0);
+    this.cameras.main.once('camerafadeoutcomplete', ()=>this.scene.start('Play'));
+  }
+}
+
+// ============================= PLAY =============================
+class Play extends Phaser.Scene {
+  constructor(){ super('Play'); }
+  create(){
+    this.L = playLayout();
+    this.halted = false;   // START pause: tweens and the clock freeze, the pause card swallows taps
+    this.cameras.main.fadeIn(300, 0, 0, 0);
+    this.busy = false; this.cool = {}; this.tapTimes = []; this.dizzyUntil = 0; this.lastTap = 0; this.lastStop = -9999;
+    this.target = null; this.facing = 1; this.walkAcc = 0; this.sheetOpen = false; this.tricking = false;
+    this.coinsOnScreen = 0; this.bub = null; this.toastT = null; this.act = {}; this.bars = {}; this.accCards = []; this.flies = [];
+    this.keys = this.input.keyboard ? this.input.keyboard.createCursorKeys() : { left:{isDown:false}, right:{isDown:false} };
+    this.buildRoom(); this.buildHUD(); this.buildPet(); this.buildButtons(); this.buildSheet(); this.bindInput(); this.bindPad();
+    this.refreshOffline();
+    this.time.addEvent({ delay:1000, loop:true, callback:()=>this.tick() });
+    this.time.addEvent({ delay:6000, loop:true, callback:()=>this.needsCheck() });
+    this.time.addEvent({ delay:3000, loop:true, callback:()=>{ if (dirty) save(); } });
+    this.time.delayedCall(3500, ()=>this.coinLoop());
+  }
+
+  // ---------- room ----------
+  buildRoom(){
+    const L = this.L;
+    this.add.tileSprite(L.wall.x, L.wall.y, L.wall.w, L.wall.h, 'tiles', TILE.wall).setDepth(0);
+    this.add.rectangle(L.wall.x, L.baseY, L.wall.w, 6, 0x3a2f4a).setDepth(1);                  // baseboard
+    this.add.tileSprite(L.floor.x, L.floor.y, L.floor.w, L.floor.h, 'tiles', TILE.floor).setDepth(0);
+    this.add.tileSprite(L.rug.x, L.rug.y, L.rug.w, L.rug.h, 'tiles', TILE.rug).setDepth(1);    // rug
+    // window
+    const win = this.add.container(L.win.x, L.win.y).setDepth(2);
+    win.add(panel(this, 0, 0, 104, 88, 'ui-blue'));
+    win.add(this.add.rectangle(0, 0, 88, 72, 0x9ad9ff, 0.55));
+    win.add(this.add.rectangle(0, 0, 4, 72, 0x1a1626));
+    win.add(this.add.rectangle(0, 0, 88, 4, 0x1a1626));
+    // poster
+    const poster = this.add.container(L.poster.x, L.poster.y).setDepth(2);
+    poster.add(panel(this, 0, 0, 64, 84, 'ui-yellow'));
+    poster.add(this.add.image(0, 0, 'heart').setScale(4));
+    // floor tap zone
+    this.zone = this.add.zone(L.zone.x, L.zone.y, L.zone.w, L.zone.h).setInteractive().setDepth(1);
+  }
+
+  // ---------- HUD ----------
+  buildHUD(){
+    const L = this.L, HM = L.hud.meters;
+    this.hud = this.add.container(0, 0).setDepth(100);
+    this.hud.add(panel(this, 68, 26, 112, 32));
+    this.hud.add(this.add.image(34, 26, 'coin').setScale(1.4));
+    this.coinTxt = tx(this, 48, 26, '' + S.coins, 15, '#ffd93d').setOrigin(0, 0.5);
+    this.hud.add(this.coinTxt);
+    this.nameTxt = tx(this, L.hud.nameX, 26, PETS[S.pet].name + ' · HAPPY', 12, '#ffffff');
+    this.hud.add(this.nameTxt);
+    METER_DEF.forEach((md, i)=>{
+      const x0 = HM.x0 + i*HM.dx;
+      this.hud.add(itemIcon(this, md.icon, 24).setPosition(x0+12, 72));
+      // 6 px bar: dark 8 px track, bright fill whose width is exactly stat% of the 56 px inner track
+      this.hud.add(this.add.rectangle(x0+58, 72, 60, 8, 0x0f0d18).setStrokeStyle(1, 0x4a4360));
+      const fill = this.add.image(x0+30, 72, 'px').setOrigin(0, 0.5).setTint(md.col).setScale(1, 1.5);
+      this.hud.add(fill);
+      this.bars[md.k] = { fill, w:56, col:md.col };
+      this.hud.add(tx(this, x0+58, 90, md.k.toUpperCase(), 12, '#b8b2c8'));
+    });
+    this.sndBtn = kitButton(this, L.hud.sndX, 26, 'grey', { scale:1, tex:S.muted ? 'g-mute' : 'g-sound', texScale:2, onClick:()=>this.toggleMute() });
+    this.hud.add(this.sndBtn);
+    // controller mode: the one line that tells a pad player which button does what
+    if (L.hint) this.hud.add(tx(this, L.hint.x, L.hint.y, L.hint.text, 12, '#b8b2c8').setShadow(1, 1, '#000000', 0, true, true));
+  }
+  toggleMute(){ S.muted = !S.muted; this.sndBtn.texImg.setTexture(S.muted ? 'g-mute' : 'g-sound'); if (!S.muted) sfx(this, 'click', 0.5); save(); }
+  setBar(k, v, instant){
+    const b = this.bars[k];
+    const sx = Math.max(0.01, b.w/4 * Phaser.Math.Clamp(v,0,100)/100);   // 'px' is 4 px wide, so w/4 = the full inner track
+    this.tweens.killTweensOf(b.fill);
+    b.fill.setTint(v < 25 ? 0xff4d4d : b.col);
+    if (instant){ b.fill.scaleX = sx; } else { this.tweens.add({ targets:b.fill, scaleX:sx, duration:300, ease:'Cubic.easeOut' }); }
+  }
+  refreshBars(){ for (const k in this.bars) this.setBar(k, S.m[k], true); this.refreshCoins(); this.mood(); }
+  refreshOffline(){ applyOffline(); this.refreshBars(); }
+  mod(k, a){
+    S.m[k] = Phaser.Math.Clamp(S.m[k] + a, 0, 100);
+    this.setBar(k, S.m[k]);
+    markDirty();
+    if (a > 0){
+      const col = METER_DEF.find(m=>m.k===k).col;
+      pop(this, this.petC.x + Phaser.Math.Between(-10,10), this.petTop() - 16, '+' + Math.round(a), '#' + col.toString(16).padStart(6,'0'));
+    }
+    this.mood();
+  }
+  mood(){
+    const m = S.m, avg = (m.food + m.fun + m.energy + m.clean)/4;
+    const low = Object.keys(m).filter(k=>m[k] < 20);
+    this.moodWord = low.length ? 'NEEDY' : (avg >= 70 ? 'HAPPY' : (avg >= 40 ? 'OK' : 'SAD'));
+    this.nameTxt.setText(PETS[S.pet].name + ' · ' + this.moodWord);
+    this.nameTxt.setColor((low.length || avg < 40) ? '#ff8f7a' : (avg >= 70 ? '#b8f28f' : '#ffffff'));
+  }
+  refreshCoins(){
+    this.coinTxt.setText('' + S.coins);
+    this.coinTxt.setColor(S.coins > 0 ? '#ffd93d' : '#8a84a0');
+    if (this.sheetCoins) this.sheetCoins.setText('' + S.coins);
+  }
+  flyCoin(x, y, val){
+    const c = this.add.image(x, y, 'coin').setDepth(150).setScale(1.6);
+    this.tweens.add({ targets:c, x:34, y:26, scale:0.8, duration:420, delay:Phaser.Math.Between(0,120), ease:'Cubic.easeIn', onComplete:()=>{
+      c.destroy(); S.coins += val; markDirty(); this.refreshCoins(); sfx(this, 'coin', 0.6);
+      this.tweens.add({ targets:this.coinTxt, scale:1.3, duration:80, yoyo:true });
+      pop(this, 40, 48, '+' + val, '#ffd93d');
+    }});
+  }
+  addCoins(n, x, y){ const sprites = Math.min(n, 3); for (let i=0; i<sprites; i++) this.flyCoin(x + Phaser.Math.Between(-20,20), y, (i === sprites-1) ? n - (sprites-1) : 1); }
+  coinLoop(){ if (!this.scene.isActive()) return; this.spawnCoin(); this.time.delayedCall(Phaser.Math.Between(6000,10000), ()=>this.coinLoop()); }
+  spawnCoin(){
+    if (this.coinsOnScreen >= 3 || this.sheetOpen) return;
+    const C = this.L.coin, x = Phaser.Math.Between(C.x1, C.x2), y = Phaser.Math.Between(C.y1, C.y2), val = Phaser.Math.Between(1, 3);
+    const c = this.add.image(x, y, 'coin').setDepth(10).setScale(0).setInteractive({ useHandCursor:true });
+    this.coinsOnScreen++;
+    this.tweens.add({ targets:c, scale:1.6, duration:350, ease:'Back.easeOut' });
+    this.tweens.add({ targets:c, y:y-6, duration:900, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
+    c.on('pointerdown', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); this.lastStop = this.time.now; this.collectCoin(c, val); });
+    c.life = this.time.delayedCall(12000, ()=>{ if (c.active){ this.tweens.killTweensOf(c); this.coinsOnScreen--; this.tweens.add({ targets:c, alpha:0, duration:300, onComplete:()=>c.destroy() }); } });
+  }
+  collectCoin(c, val){
+    if (!c.active) return;
+    c.life.remove(); c.disableInteractive(); this.tweens.killTweensOf(c); this.coinsOnScreen--;
+    c.setDepth(150);
+    burst(this, 'spark', c.x, c.y, 6, { tint:[0xffd93f, 0xfff3b0], speed:{min:40,max:120} });
+    this.tweens.add({ targets:c, x:34, y:26, scale:0.8, duration:380, ease:'Cubic.easeIn', onComplete:()=>{
+      c.destroy(); S.coins += val; markDirty(); this.refreshCoins(); sfx(this, 'coin', 0.6);
+      this.tweens.add({ targets:this.coinTxt, scale:1.3, duration:80, yoyo:true });
+      pop(this, 40, 48, '+' + val, '#ffd93d');
+    }});
+  }
+
+  // ---------- pet ----------
+  buildPet(){
+    const d = PETS[S.pet];
+    // the pet sits ABOVE the rug (depth 1) and every room prop — the whole animal draws over the bed, never under it
+    this.petC = this.add.container(this.L.homeX, this.L.floorY).setDepth(30);
+    this.shadow = this.add.image(0, 6, 'softshadow').setScale(3.75, 1.5).setAlpha(0.55);   // 120x15 soft dark ellipse on the floor, centred just under the feet
+    this.body = this.add.container(0, 0);                                                    // everything inside bobs, squashes and spins together
+    this.capeImg = this.add.image(0, 0, 'acc-cape').setOrigin(0.5, 0).setScale(PET_SCALE).setVisible(false);   // cape at the pet's scale: 120x72 behind the torso
+    this.torsoImg = this.add.image(0, 0, 'body-'+S.pet).setOrigin(0.5, 1).setScale(PET_SCALE).setInteractive({ useHandCursor:true });   // drawn torso + feet, bottom row on the feet line
+    this.petImg = this.add.image(0, -BODY_LIFT, d.tex).setOrigin(0.5, 1).setScale(PET_SCALE).setInteractive({ useHandCursor:true });    // kit face rides BODY_LIFT above the feet, over the torso
+    this.ov = {}; this.ovX = {};
+    ['hat','crown','glasses','bow','scarf'].forEach(id=>{ this.ov[id] = this.add.image(0, 0, ACC.find(a=>a.id===id).tex).setVisible(false); });
+    this.body.add([this.capeImg, this.torsoImg, this.petImg, this.ov.hat, this.ov.crown, this.ov.glasses, this.ov.bow, this.ov.scarf]);
+    this.petC.add([this.body, this.shadow]);   // the floor shadow draws last: over the feet's bottom edge (contact) and over the cape's hem, so the grounding never vanishes
+    this.placeOverlays(); this.refreshOverlays();
+    const tap = (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); this.lastStop = this.time.now; this.petTap(); };
+    this.petImg.on('pointerdown', tap); this.torsoImg.on('pointerdown', tap);
+    this.tweens.add({ targets:[this.torsoImg, this.petImg], scaleX:PET_SCALE*0.985, scaleY:PET_SCALE*1.015, duration:900, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
+  }
+  petTop(){ return this.petC.y - (PETS[S.pet].h*PET_SCALE + BODY_LIFT); }   // top of the head, torso included
+  placeOverlays(){
+    const d = PETS[S.pet], s = PET_SCALE;
+    const pos = (id)=>[(d.a[id][0] - d.w/2)*s, -(d.h - d.a[id][1])*s - BODY_LIFT];
+    this.capeImg.setPosition(pos('cape')[0], -BODY_LIFT);   // the cape hangs from the neck (the head's bottom) behind the torso; its hem shows below the feet
+    ['hat','crown','glasses','bow','scarf'].forEach(id=>{ const p = pos(id); this.ovX[id] = p[0]; this.ov[id].setPosition(p[0], p[1]); });
+  }
+  refreshOverlays(){ ACC.forEach(a=>{ (a.id==='cape' ? this.capeImg : this.ov[a.id]).setVisible(S.worn.includes(a.id)); }); }
+  setFace(dir){
+    if (this.facing === dir) return;
+    this.facing = dir;
+    this.petImg.setFlipX(dir < 0);
+    for (const id in this.ovX){ this.ov[id].setFlipX(dir < 0); this.ov[id].x = dir < 0 ? -this.ovX[id] : this.ovX[id]; }
+  }
+  petWalkTo(x){ this.target = Phaser.Math.Clamp(x, this.L.walkMin, this.L.walkMax); }
+  squash(sx, sy, dur){
+    this.tweens.killTweensOf(this.body);
+    this.body.setScale(sx, sy);
+    this.tweens.add({ targets:this.body, scaleX:1, scaleY:1, duration:dur, ease:'Back.easeOut' });
+  }
+  bounce(h){
+    this.squash(0.85, 1.12, 90);
+    this.tweens.add({ targets:this.body, y:-h, duration:160, ease:'Cubic.easeOut', yoyo:true, onComplete:()=>{ this.squash(1.2, 0.8, 110); sfx(this, 'step', 0.25); } });
+  }
+  petTap(){
+    const now = this.time.now;
+    if (this.halted || this.busy || this.sheetOpen || now - this.lastTap < 450) return;
+    this.lastTap = now; this.target = null; this.body.y = 0;
+    if (now < this.dizzyUntil){ this.bubble({ text:'...' }); sfx(this, 'low', 0.4); return; }
+    this.tapTimes = this.tapTimes.filter(t=>now - t < 10000); this.tapTimes.push(now);
+    if (this.tapTimes.length >= 8){
+      this.dizzyUntil = now + 5000; this.tapTimes = [];
+      this.bubble({ text:'...' }); sfx(this, 'low', 0.5);
+      this.tweens.add({ targets:this.body, angle:8, duration:80, yoyo:true, repeat:5, onComplete:()=>this.body.setAngle(0) });
+      return;
+    }
+    sfx(this, 'soft', 0.6);
+    burst(this, 'heart', this.petC.x + Phaser.Math.Between(-30,30), this.petC.y - 150, 2, { speedY:{min:-90,max:-50}, gravityY:-10, scale:{start:2,end:1}, lifespan:900 });
+    this.bounce(28);
+    this.flyCoin(this.petC.x, this.petC.y - 120, 1);
+  }
+  bubble(what){
+    if (this.bub) this.bub.destroy();
+    const y = this.petTop() - 36;
+    const c = this.add.container(this.petC.x, y).setDepth(40);
+    c.add(panel(this, 0, 0, what.icon ? 44 : 76, 36));
+    if (what.icon) c.add(itemIcon(this, what.icon, 26)); else c.add(tx(this, 0, 0, what.text, 12, '#ffffff'));
+    this.bub = c;
+    c.setScale(0.2);
+    this.tweens.add({ targets:c, scale:1, duration:220, ease:'Back.easeOut' });
+    this.time.delayedCall(1800, ()=>{ if (c.active) this.tweens.add({ targets:c, alpha:0, y:y-10, duration:200, onComplete:()=>{ c.destroy(); if (this.bub === c) this.bub = null; } }); });
+  }
+  needsCheck(){
+    if (this.busy || this.sheetOpen || this.bub) return;
+    const low = METER_DEF.slice().sort((a,b)=>S.m[a.k] - S.m[b.k])[0];
+    if (S.m[low.k] < 35){ this.bubble({ icon:low.icon }); sfx(this, 'low', 0.35); }
+    else if (this.moodWord === 'HAPPY' && Math.random() < 0.5){
+      burst(this, 'heart', this.petC.x + Phaser.Math.Between(-30,30), this.petC.y - 140, 1, { speedY:{min:-60,max:-40}, gravityY:-10, scale:{start:2,end:1}, lifespan:1000 });
+    }
+  }
+
+  // ---------- buttons ----------
+  buildButtons(){
+    const L = this.L, B = L.btns;
+    // portrait: the deck panel under a row of five; landscape: a slim column on the right, no deck, no hint line
+    if (L.deck) panel(this, L.deckPanel.x, L.deckPanel.y, L.deckPanel.w, L.deckPanel.h, 'ui-grey', 100);
+    else panel(this, B.column.x, B.column.y, B.column.w, B.column.h, 'ui-grey', 100);
+    const defs = [
+      { k:'feed',  color:'green',  icon:FR.food,  label:'FEED'  },
+      { k:'play',  color:'yellow', icon:FR.ball,  label:'PLAY'  },
+      { k:'sleep', color:'grey',   icon:FR.moon,  label:'SLEEP' },
+      { k:'bath',  color:'blue',   icon:FR.clean, label:'BATH'  },
+      { k:'closet',color:'red',    tex:'acc-hanger', texScale:2, label:'CLOSET' },
+    ];
+    defs.forEach((bd, i)=>{
+      const x = L.deck ? B.x0 + i*B.dx : B.x0, y = L.deck ? B.y : B.y0 + i*B.dy;
+      const o = { onClick:()=>this.action(bd.k) };
+      ['scale','iconBox','topY','labelY','fontSize'].forEach(k=>{ if (B[k] != null) o[k] = B[k]; });   // set only in landscape; portrait keeps kitButton's defaults
+      this.act[bd.k] = kitButton(this, x, y, bd.color, Object.assign(o, bd)).setDepth(101);
+    });
+    // one hint line under the buttons (the old keyboard line is gone — this is a phone)
+    if (L.floorHint) tx(this, L.floorHint.x, L.floorHint.y, 'TAP THE FLOOR TO WALK', 12, '#5e5872').setDepth(101).setShadow(0,0,'#000000',0,false,false);
+  }
+  action(k){
+    if (this.halted || (this.sheetOpen && k !== 'closet')) return;
+    if (k === 'closet'){ this.openSheet(); return; }
+    if (this.busy) return;
+    const now = this.time.now;
+    if (this.cool[k] && now - this.cool[k] < 1200) return;
+    this.cool[k] = now;
+    this[k]();
+  }
+  toast(msg){
+    if (this.toastT) this.toastT.destroy();
+    const c = this.add.container(this.L.W/2, 118).setDepth(300);
+    const t = tx(this, 0, 0, msg, 12, '#ffffff');
+    c.add(panel(this, 0, 0, t.width + 28, 30, 'ui-blue'));
+    c.add(t);
+    c.setScale(0.6);
+    this.tweens.add({ targets:c, scale:1, duration:200, ease:'Back.easeOut' });
+    this.toastT = c;
+    this.time.delayedCall(1400, ()=>{ if (c.active) this.tweens.add({ targets:c, y:100, alpha:0, duration:220, onComplete:()=>{ c.destroy(); if (this.toastT === c) this.toastT = null; } }); });
+  }
+  feed(){
+    if (S.m.food >= 100){ this.toast(PETS[S.pet].name + ' IS FULL'); sfx(this, 'tone', 0.4); return; }
+    this.busy = true; this.target = null;
+    const fx = Phaser.Math.Clamp(this.petC.x + 80, this.L.feed.x1, this.L.feed.x2), fy = this.L.floorY - 20;
+    const f = itemIcon(this, FR.food, 40).setPosition(fx, fy).setDepth(15);
+    const baseS = f.scaleX; f.setScale(0);
+    this.tweens.add({ targets:f, scale:baseS, duration:250, ease:'Back.easeOut' });
+    this.petWalkTo(fx - 50);
+    this.time.delayedCall(420, ()=>{
+      let bites = 0;
+      const finish = ()=>{ f.destroy(); sfx(this, 'powerup', 0.6); flash(this); this.mod('food', 22); burst(this, 'heart', this.petC.x, this.petC.y - 140, 4, { speedY:{min:-100,max:-50}, gravityY:-10, scale:{start:2,end:1}, lifespan:900 }); save(); this.busy = false; };
+      const bite = ()=>{
+        bites++;
+        sfx(this, 'wood', 0.5); this.squash(1.15, 0.85, 120);
+        burst(this, 'px', fx, fy, 6, { tint:[0xc8873a, 0xe74c3c, 0x8bc34a], speed:{min:40,max:120}, scale:{start:0.8,end:0}, lifespan:400 });
+        f.setScale(baseS * (1 - bites*0.3));
+        if (bites < 3) this.time.delayedCall(230, bite); else finish();
+      };
+      bite();
+    });
+  }
+  play(){
+    if (S.m.fun >= 100){ this.toast('ALL PLAYED OUT'); sfx(this, 'tone', 0.4); return; }
+    this.busy = true; this.target = null; sfx(this, 'tap', 0.4);
+    const ball = itemIcon(this, FR.ball, 40).setDepth(15); const bs = ball.scaleX;
+    const px = this.petC.x;
+    ball.setPosition(Phaser.Math.Clamp(px + 90, this.L.ball.x1, this.L.ball.x2), this.L.floorY - 20).setScale(0);
+    this.tweens.add({ targets:ball, scale:bs, duration:250, ease:'Back.easeOut' });
+    const hops = [Phaser.Math.Clamp(px - 90, this.L.ball.x1, this.L.ball.x2), Phaser.Math.Clamp(px + 60, this.L.ball.x1, this.L.ball.x2), px + 30];
+    hops.forEach((txp, i)=>{
+      this.time.delayedCall(200 + i*420, ()=>{
+        this.tweens.add({ targets:ball, x:txp, duration:380, ease:'Sine.easeInOut' });
+        this.tweens.add({ targets:ball, y:this.L.floorY - 110, duration:190, ease:'Cubic.easeOut', yoyo:true, onComplete:()=>{
+          sfx(this, 'punch', 0.35);
+          burst(this, 'px', ball.x, this.L.floorY - 4, 3, { tint:0xd8cfc0, speedY:{min:-40,max:-10}, scale:{start:0.6,end:0}, lifespan:300 });
+        }});
+        this.petWalkTo(txp + (txp > this.petC.x ? 50 : -50));
+        this.time.delayedCall(200, ()=>{ this.bounce(34); if (i % 2 === 0) burst(this, 'note', this.petC.x, this.petC.y - 150, 1, { speedY:{min:-80,max:-50}, tint:[0xff5fa2,0x5ec8ff,0xffd93d], scale:{start:2,end:1}, lifespan:800 }); });
+      });
+    });
+    this.time.delayedCall(200 + 3*420 + 150, ()=>{
+      this.tweens.add({ targets:ball, alpha:0, scale:0, duration:200, onComplete:()=>ball.destroy() });
+      sfx(this, 'high', 0.6); flash(this);
+      this.mod('fun', 18); this.mod('energy', -6);
+      this.addCoins(2, this.petC.x, this.petC.y - 100);
+      burst(this, 'heart', this.petC.x, this.petC.y - 140, 5, { speedY:{min:-120,max:-60}, gravityY:-10, scale:{start:2,end:1}, lifespan:900 });
+      save(); this.busy = false;
+    });
+  }
+  sleep(){
+    if (S.m.energy >= 100){ this.toast('NOT TIRED'); sfx(this, 'tone', 0.4); return; }
+    this.busy = true; this.target = null; sfx(this, 'whoosh', 0.5);
+    const dim = this.add.rectangle(0, 0, this.L.W, this.L.H, 0x0b0a12).setOrigin(0).setAlpha(0).setDepth(90);
+    this.tweens.add({ targets:dim, alpha:0.62, duration:450, ease:'Sine.easeInOut' });
+    this.squash(1.1, 0.9, 300);
+    const start = S.m.energy, proxy = { v:0 };
+    this.tweens.add({ targets:proxy, v:1, duration:3200, ease:'Sine.easeInOut',
+      onUpdate:()=>{ S.m.energy = Phaser.Math.Clamp(start + 45*proxy.v, 0, 100); this.setBar('energy', S.m.energy, true); },
+      onComplete:()=>{
+        sfx(this, 'tone', 0.5); flash(this);
+        this.tweens.add({ targets:dim, alpha:0, duration:400, onComplete:()=>dim.destroy() });
+        pop(this, this.petC.x, this.petTop() - 16, '+45', '#7ed957');
+        markDirty(); this.mood(); save(); this.busy = false;
+      } });
+    let n = 0;
+    const zz = this.time.addEvent({ delay:520, loop:true, callback:()=>{
+      n++; if (n > 6){ zz.remove(); return; }
+      const z = tx(this, this.petC.x + 40, this.petC.y - 160, 'z', 18, '#bfe8ff').setDepth(95);
+      this.tweens.add({ targets:z, y:z.y - 50, x:z.x + 20, alpha:0, duration:1000, ease:'Sine.easeOut', onComplete:()=>z.destroy() });
+      if (n % 2 === 0) sfx(this, 'soft', 0.2);
+    }});
+  }
+  bath(){
+    if (S.m.clean >= 100){ this.toast('SPARKLING CLEAN'); sfx(this, 'tone', 0.4); return; }
+    this.busy = true; this.target = null; sfx(this, 'splash', 0.6);
+    const em = this.add.particles(0, 0, 'bubble', {
+      x:{ min:this.petC.x - 70, max:this.petC.x + 70 }, y:{ min:this.L.floorY - 60, max:this.L.floorY + 10 },
+      speedY:{ min:-90, max:-40 }, speedX:{ min:-20, max:20 }, lifespan:{ min:600, max:1200 },
+      scale:{ start:0.6, end:1.2 }, alpha:{ start:0.9, end:0.2 }, frequency:60, quantity:2
+    }).setDepth(60);
+    this.tweens.add({ targets:this.body, angle:{ from:-6, to:6 }, duration:120, yoyo:true, repeat:7, onComplete:()=>this.body.setAngle(0) });
+    this.time.delayedCall(1500, ()=>{
+      em.stop(); sfx(this, 'glass', 0.6);
+      burst(this, 'spark', this.petC.x, this.petC.y - 90, 14, { tint:[0xffffff,0xbfe8ff,0xfff3b0], speed:{min:60,max:160}, scale:{start:1.5,end:0}, lifespan:600 });
+      flash(this); this.mod('clean', 30);
+      this.time.delayedCall(700, ()=>{ em.destroy(); save(); this.busy = false; });
+    });
+  }
+
+  // ---------- closet sheet ----------
+  buildSheet(){
+    const L = this.L, SH = L.sheet;
+    // portrait: a bottom sheet 360 px down; landscape: a centred panel with the pet lifted to its left so dressing stays visible
+    this.sheetRoot = this.add.container(0, 0).setDepth(200).setVisible(false);
+    this.backdrop = this.add.rectangle(0, 0, L.W, L.H, 0x000000).setOrigin(0).setAlpha(0).setInteractive();
+    this.backdrop.on('pointerdown', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); this.closeSheet(); });
+    this.sheetRoot.add(this.backdrop);
+    this.sheet = this.add.container(0, L.H + 20);
+    this.sheetRoot.add(this.sheet);
+    this.sheet.add(panel(this, L.W/2, SH.top + SH.h/2, SH.w, SH.h));
+    this.sheet.add(tx(this, SH.title.x, SH.title.y, 'CLOSET', 16, '#ffffff'));
+    this.sheet.add(this.add.image(SH.coins.ix, SH.coins.y, 'coin').setScale(1.3));
+    this.sheetCoins = tx(this, SH.coins.tx, SH.coins.y, '' + S.coins, 13, '#ffd93d').setOrigin(0, 0.5);
+    this.sheet.add(this.sheetCoins);
+    this.sheet.add(kitButton(this, SH.close.x, SH.close.y, 'red', { scale:1, label:'X', fontSize:14, onClick:()=>this.closeSheet() }));
+    this.tabAcc = kitButton(this, SH.tabs.x1, SH.tabs.y, 'yellow', { label:'OUTFIT', scale:SH.tabs.scale, onClick:()=>this.setTab('acc') });
+    this.tabTrick = kitButton(this, SH.tabs.x2, SH.tabs.y, 'yellow', { label:'TRICKS', scale:SH.tabs.scale, onClick:()=>this.setTab('tricks') });
+    this.sheet.add([this.tabAcc, this.tabTrick]);
+    this.gridAcc = this.add.container(0, 0); this.gridTrick = this.add.container(0, 0);
+    this.sheet.add([this.gridAcc, this.gridTrick]);
+    this.buildAccGrid(SH.top); this.buildTrickGrid(SH.top);
+    this.setTab('acc');
+  }
+  buildAccGrid(top){
+    const C = this.L.sheet.cards, x0 = C.x0, dx = C.dx, y0 = C.y0, dy = C.dy;
+    ACC.forEach((a, i)=>{
+      const x = x0 + ((i % 3) - 1)*dx, y = y0 + Math.floor(i/3)*dy;
+      const c = this.add.container(x, y);
+      c.a = a;
+      c.add(panel(this, 0, 0, 112, 136));
+      c.icon = this.add.image(0, -36, a.tex).setScale(a.id === 'cape' ? 2 : 3);
+      c.add(c.icon);
+      c.add(tx(this, 0, 10, a.name, 12, '#ffffff'));
+      c.btn = this.add.nineslice(0, 42, 'ui-green', undefined, 96, 34, 12, 12, 12, 12).setInteractive({ useHandCursor:true });
+      c.add(c.btn);
+      c.btnTxt = tx(this, 0, 42, '', 12, '#ffffff');
+      c.add(c.btnTxt);
+      c.btn.on('pointerdown', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); this.lastStop = this.time.now; c.btn.setTint(0xcfe3ff); sfx(this, 'tap', 0.4); });
+      c.btn.on('pointerup', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); c.btn.clearTint(); this.accTap(c); });
+      c.btn.on('pointerout', ()=>c.btn.clearTint());
+      this.accCards.push(c);
+      this.gridAcc.add(c);
+    });
+    this.refreshAcc();
+  }
+  accTap(c){
+    const a = c.a;
+    if (S.worn.includes(a.id)){
+      S.worn = S.worn.filter(x=>x !== a.id); sfx(this, 'click', 0.5);
+    } else if (S.owned.includes(a.id)){
+      S.worn = S.worn.filter(x=>ACC.find(y=>y.id===x).slot !== a.slot); S.worn.push(a.id); sfx(this, 'click2', 0.6);
+      burst(this, 'spark', c.x, c.y - 36, 8, { tint:[0xffd93f,0xffffff], speed:{min:40,max:120}, scale:{start:1.2,end:0}, lifespan:500 });
+    } else {
+      if (S.coins < a.price){ sfx(this, 'low', 0.5); shake(this); this.toast('NEED ' + (a.price - S.coins) + ' MORE COINS'); this.tweens.add({ targets:c.btnTxt, color:'#ff4d4d', duration:100, yoyo:true, repeat:3 }); return; }
+      S.coins -= a.price; S.owned.push(a.id);
+      S.worn = S.worn.filter(x=>ACC.find(y=>y.id===x).slot !== a.slot); S.worn.push(a.id);
+      sfx(this, 'buy', 0.7); this.time.delayedCall(120, ()=>sfx(this, 'fanfare', 0.5));
+      hitStop(this, 70);
+      burst(this, 'spark', c.x, c.y - 36, 12, { tint:[0xffd93f,0xff5fa2,0xffffff], speed:{min:60,max:160}, scale:{start:1.4,end:0}, lifespan:600 });
+      flash(this);
+    }
+    this.refreshCoins(); this.refreshAcc(); this.refreshOverlays(); save();
+  }
+  refreshAcc(){
+    this.accCards.forEach(c=>{
+      const a = c.a, owned = S.owned.includes(a.id), worn = S.worn.includes(a.id);
+      c.btn.setTexture(worn ? 'ui-yellow_pressed' : (owned ? 'ui-yellow' : 'ui-green'));
+      c.btn.clearTint();
+      if (!owned && S.coins < a.price) c.btn.setTint(0x8a8a9a);
+      c.btnTxt.setText(worn ? 'WORN' : (owned ? 'WEAR' : 'BUY ' + a.price));
+      c.btnTxt.setColor(worn ? '#ffd93d' : '#ffffff');
+      c.icon.setAlpha((owned || S.coins >= a.price) ? 1 : 0.55);
+    });
+  }
+  buildTrickGrid(top){
+    const C = this.L.sheet.cards, x0 = C.x0, dx = C.dx, y0 = C.y0, dy = C.dy;
+    TRICKS.forEach((t, i)=>{
+      const x = x0 + ((i % 3) - 1)*dx, y = y0 + Math.floor(i/3)*dy;
+      const c = this.add.container(x, y);
+      c.t = t;
+      c.add(panel(this, 0, 0, 112, 136));
+      c.add(this.add.image(0, -28, t.glyph).setScale(4).setTint(0x5ec8ff));
+      c.add(tx(this, 0, 24, t.name, 12, '#ffffff'));
+      c.setSize(112, 136).setInteractive({ useHandCursor:true });
+      c.on('pointerover', ()=>c.setAlpha(0.85));
+      c.on('pointerout', ()=>{ c.setAlpha(1); c.setScale(1); });
+      c.on('pointerdown', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); this.lastStop = this.time.now; c.setScale(0.93); sfx(this, 'tap', 0.4); });
+      c.on('pointerup', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); c.setScale(1); this.trick(t.id); });
+      this.gridTrick.add(c);
+    });
+  }
+  setTab(t){
+    this.tab = t;
+    this.gridAcc.setVisible(t === 'acc'); this.gridTrick.setVisible(t === 'tricks');
+    this.tabAcc.btn.setTexture(t === 'acc' ? 'ui-yellow_pressed' : 'ui-yellow');
+    this.tabTrick.btn.setTexture(t === 'tricks' ? 'ui-yellow_pressed' : 'ui-yellow');
+    Hand.clear(this);   // the cards swap under the hand; the next move re-finds them
+    sfx(this, 'click', 0.3);
+  }
+  openSheet(){
+    if (this.sheetOpen || this.busy) return;
+    this.sheetOpen = true;
+    this.target = null; this.body.y = 0;
+    sfx(this, 'switch', 0.5); sfx(this, 'whoosh', 0.3);
+    this.sheetRoot.setVisible(true);
+    this.petC.setDepth(210);   // the pet stays lit above the dim backdrop while dressing — its feet and shadow must stay readable
+    this.tweens.add({ targets:this.backdrop, alpha:0.45, duration:200 });
+    this.tweens.add({ targets:this.sheet, y:0, duration:280, ease:'Back.easeOut' });
+    // portrait: lifted to (195, 336) so the feet and their floor shadow clear the sheet's top edge (360); landscape: parked at the panel's left
+    this.tweens.add({ targets:this.petC, x:this.L.sheetPet.x, y:this.L.sheetPet.y, scaleX:0.75, scaleY:0.75, duration:280, ease:'Cubic.easeOut' });
+    this.refreshAcc(); this.refreshCoins();
+    Hand.clear(this);
+  }
+  closeSheet(){
+    if (!this.sheetOpen) return;
+    this.sheetOpen = false;
+    this.petC.setDepth(30);
+    sfx(this, 'switch', 0.5);
+    this.tweens.add({ targets:this.backdrop, alpha:0, duration:200 });
+    this.tweens.add({ targets:this.sheet, y:this.L.H + 20, duration:240, ease:'Cubic.easeIn', onComplete:()=>this.sheetRoot.setVisible(false) });
+    this.tweens.add({ targets:this.petC, x:this.L.homeX, y:this.L.floorY, scaleX:1, scaleY:1, duration:320, ease:'Back.easeOut' });
+    Hand.clear(this);
+  }
+  trick(id){
+    if (this.tricking || !this.sheetOpen) return;
+    this.tricking = true;
+    const b = this.body, done = ()=>{ this.tricking = false; this.mod('fun', 4); save(); };
+    const feetY = this.petC.y;
+    switch (id){
+      case 'jump':
+        sfx(this, 'whoosh', 0.4); this.squash(0.8, 1.2, 100);
+        this.tweens.add({ targets:b, y:-70, duration:260, ease:'Cubic.easeOut', yoyo:true, onComplete:()=>{ sfx(this, 'punch', 0.4); this.squash(1.25, 0.75, 120); burst(this, 'px', this.petC.x, feetY - 2, 6, { tint:0xd8cfc0, speedY:{min:-40,max:-10}, scale:{start:0.6,end:0}, lifespan:300 }); done(); }});
+        break;
+      case 'spin':
+        sfx(this, 'laser', 0.3);
+        this.tweens.add({ targets:b, angle:360, duration:500, ease:'Cubic.easeInOut', onComplete:()=>{ b.setAngle(0); burst(this, 'spark', this.petC.x, this.petC.y - 70, 10, { tint:[0x5ec8ff,0xffffff], speed:{min:60,max:140}, scale:{start:1.2,end:0}, lifespan:500 }); done(); }});
+        break;
+      case 'dance': {
+        sfx(this, 'high', 0.3);
+        let i = 0;
+        const step = ()=>{
+          i++;
+          const dx = (i % 2 ? 1 : -1)*22;
+          sfx(this, 'step', 0.4);
+          this.tweens.add({ targets:this.petC, x:this.petC.x + dx, duration:150, ease:'Sine.easeInOut' });
+          this.tweens.add({ targets:b, angle:(i % 2 ? 1 : -1)*10, duration:150, yoyo:true });
+          burst(this, 'note', this.petC.x, this.petC.y - 140, 1, { tint:[0xff5fa2,0x5ec8ff,0xffd93d], speedY:{min:-80,max:-50}, scale:{start:2,end:1}, lifespan:700 });
+          if (i < 6) this.time.delayedCall(170, step); else { this.tweens.add({ targets:this.petC, x:this.L.homeX, duration:150 }); done(); }
+        };
+        step();
+        break;
+      }
+      case 'sing':
+        sfx(this, 'tone', 0.5);
+        for (let k=0; k<5; k++) this.time.delayedCall(k*160, ()=>{ this.squash(1.08, 0.92, 120); burst(this, 'note', this.petC.x + Phaser.Math.Between(-50,50), this.petC.y - 120, 1, { tint:[0xff5fa2,0x5ec8ff,0xffd93d,0xffffff], speedY:{min:-100,max:-60}, speedX:{min:-15,max:15}, scale:{start:2,end:1.2}, lifespan:1000 }); });
+        this.time.delayedCall(900, done);
+        break;
+      case 'flip':
+        sfx(this, 'whoosh', 0.5);
+        this.tweens.add({ targets:b, y:-90, duration:300, ease:'Cubic.easeOut', yoyo:true });
+        this.tweens.add({ targets:b, angle:-360, duration:600, ease:'Sine.easeInOut', onComplete:()=>{ b.setAngle(0); sfx(this, 'punch', 0.4); hitStop(this, 60); this.squash(1.3, 0.7, 140); burst(this, 'spark', this.petC.x, feetY - 20, 12, { tint:[0xffffff,0xffd93f], speed:{min:60,max:160}, scale:{start:1.3,end:0}, lifespan:500 }); done(); }});
+        break;
+      case 'wiggle':
+        sfx(this, 'click2', 0.5);
+        this.tweens.add({ targets:b, angle:{ from:-12, to:12 }, duration:90, yoyo:true, repeat:5, onComplete:()=>{ b.setAngle(0); done(); }});
+        this.tweens.add({ targets:b, scaleX:1.15, scaleY:0.85, duration:90, yoyo:true, repeat:5 });
+        break;
+    }
+  }
+
+  // ---------- input & loop ----------
+  bindInput(){
+    this.zone.on('pointerdown', (p)=>{ if (this.halted || this.busy || this.sheetOpen || this.time.now - this.lastStop < 120) return; this.petWalkTo(p.x); });
+    if (!this.input.keyboard) return;
+    const kb = this.input.keyboard;
+    const key = (k, fn)=>kb.on('keydown-' + k, fn);
+    key('F', ()=>this.action('feed')); key('P', ()=>this.action('play')); key('S', ()=>this.action('sleep')); key('B', ()=>this.action('bath'));
+    key('C', ()=>{ if (this.sheetOpen) this.closeSheet(); else this.action('closet'); });
+    key('X', ()=>this.action('closet')); key('ESC', ()=>this.closeSheet()); key('Z', ()=>this.petTap());
+  }
+  // controller: the hand starts over the pet; A taps what it hovers, B backs out of the sheet, START pauses
+  bindPad(){
+    Hand.attach(this, this.L.homeX, Math.round(this.L.floorY * 0.55));
+    if (!window.PAD) return;
+    const un = [ PAD.on('A', ()=>Hand.tap(this)),
+                 PAD.on('B', ()=>{ if (this.halted) this.setHalted(false); else if (this.sheetOpen) this.closeSheet(); }),
+                 PAD.on('START', ()=>this.setHalted(!this.halted)) ];
+    this.events.once('shutdown', ()=>un.forEach(f=>f()));
+  }
+  // START pause: the clock and every tween freeze; the card swallows taps (and A) until START or B
+  setHalted(on){
+    if (on === this.halted) return;
+    this.halted = on;
+    if (on){
+      this.target = null;
+      if (!this.pauseRoot) this.buildPause();
+      this.pauseRoot.setVisible(true).setAlpha(0);
+      this.tweens.pauseAll(); this.time.paused = true;
+      this.tweens.add({ targets:this.pauseRoot, alpha:1, duration:150 });   // added after pauseAll, so this one tween runs
+      sfx(this, 'switch', 0.5);
+    } else {
+      this.tweens.resumeAll(); this.time.paused = false;
+      const r = this.pauseRoot;
+      this.tweens.add({ targets:r, alpha:0, duration:150, onComplete:()=>r.setVisible(false) });
+      sfx(this, 'click', 0.5);
+    }
+  }
+  buildPause(){
+    const L = this.L, pw = L.deck ? 300 : 420, ph = L.deck ? 150 : 110;
+    const c = this.add.container(0, 0).setDepth(500);
+    const dim = this.add.rectangle(L.W/2, L.H/2, L.W, L.H, 0x0b0a12, 0.62).setInteractive();   // interactive: it swallows every tap under it
+    dim.on('pointerdown', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); this.setHalted(false); });
+    c.add(dim);
+    c.add(panel(this, L.W/2, L.H/2, pw, ph));
+    c.add(panel(this, L.W/2, L.H/2, pw-12, ph-12, 'ui-blue'));
+    c.add(tx(this, L.W/2, L.H/2 - 22, 'PAUSED', L.deck ? 28 : 24, '#ffd93d'));
+    c.add(tx(this, L.W/2, L.H/2 + 18, padMode() ? 'PRESS START OR A TO RESUME' : 'TAP TO RESUME', 12, '#ffffff'));
+    this.pauseRoot = c.setVisible(false);
+  }
+  tick(){
+    let changed = false;
+    for (const k in DECAY){ if (S.m[k] > 5){ S.m[k] = Math.max(5, S.m[k] - DECAY[k]); changed = true; } }
+    if (changed){ for (const k in this.bars) this.setBar(k, S.m[k], true); this.mood(); markDirty(); }
+    this.syncFlies();
+  }
+  // dirt flies: three pixel flies (3-frame buzz) circle the pet while CLEAN is under 30 and leave once it is clean again
+  syncFlies(){
+    const want = S.m.clean < 30 ? 3 : 0;
+    while (this.flies.length < want){
+      const f = this.add.sprite(this.petC.x + Phaser.Math.Between(-60,60), this.petC.y - 120, 'fly', 0).setDepth(35).setScale(2).play('fly-buzz');
+      f.ph = Math.random()*6.28; f.r = Phaser.Math.Between(38, 70); f.sp = Phaser.Math.FloatBetween(1.6, 2.6);
+      this.flies.push(f);
+    }
+    while (this.flies.length > want){
+      const f = this.flies.pop();
+      this.tweens.add({ targets:f, y:f.y - 60, alpha:0, duration:400, ease:'Cubic.easeIn', onComplete:()=>f.destroy() });
+    }
+  }
+  update(time, dtMs){
+    const L = this.L, dt = Math.min(dtMs, 50);
+    Hand.update(this, dt);   // the controller hand keeps moving even while paused, so it can reach RESUME
+    if (!this.keys) return;
+    if (!this.halted && !this.busy && !this.sheetOpen && (this.keys.left.isDown || this.keys.right.isDown)){
+      this.target = Phaser.Math.Clamp(this.petC.x + (this.keys.left.isDown ? -60 : 60), L.walkMin, L.walkMax);
+    }
+    if (this.target != null && !this.busy && !this.sheetOpen && !this.tricking){
+      const dx = this.target - this.petC.x, step = 160 * (dt / 1000);
+      if (Math.abs(dx) <= step){ this.petC.x = this.target; this.target = null; this.body.y = 0; }
+      else {
+        const dir = Math.sign(dx);
+        this.petC.x += dir * step; this.setFace(dir);
+        this.walkAcc += dt;
+        this.body.y = -Math.abs(Math.sin(this.walkAcc / 90)) * 4;
+        if (this.walkAcc > 260){ this.walkAcc = 0; burst(this, 'px', this.petC.x - dir*30, L.floorY - 2, 2, { tint:0xd8cfc0, speedY:{min:-30,max:-10}, scale:{start:0.5,end:0}, lifespan:300 }); sfx(this, 'step', 0.12); }
+      }
+    }
+    // flies orbit the pet's head line, each on its own phase and radius
+    const top = this.petTop();
+    for (const f of this.flies){
+      f.ph += dt/1000 * f.sp;
+      const nx = this.petC.x + Math.cos(f.ph)*f.r + Math.sin(f.ph*3.1)*6;
+      f.setFlipX(nx < f.x); f.x = nx;
+      f.y = top + 10 + Math.sin(f.ph*1.7)*22;
+    }
+  }
+}
+
+// ============================= BOOT =============================
+if (!window.Phaser){
+  document.getElementById('game').innerHTML = '<div id="fatal">Pocket Pals needs the Phaser engine from the CDN.<br>Check the connection and reload.</div>';
+} else {
+  window.game = new Phaser.Game({
+    type: Phaser.AUTO, parent: 'game', width: W, height: H, backgroundColor: '#1a1626',
+    pixelArt: true, roundPixels: true,
+    scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+    scene: [Preload, Title, Play]
+  });
+  // the controller: connect = landscape layout + fullscreen, disconnect = the touch layout again (gamepad.js does the fullscreen asking)
+  if (window.GamepadKit){
+    window.PAD = GamepadKit.create({ container: document.getElementById('game'),
+      onConnect(){ setLandscape(true); }, onDisconnect(){ setLandscape(false); } });
+  }
+  // a fullscreen or orientation change resizes the container under the canvas — tell the scale manager to fit again
+  const refit = ()=>{ try { window.game.scale.refresh(); } catch (e) {} };
+  document.addEventListener('fullscreenchange', refit);
+  window.addEventListener('orientationchange', ()=>setTimeout(refit, 150));
+  document.addEventListener('visibilitychange', ()=>{
+    if (document.hidden){ save(); }
+    else { const p = window.game.scene.getScene('Play'); if (p && p.scene.isActive() && p.refreshOffline) p.refreshOffline(); }
+  });
+  window.addEventListener('beforeunload', save);
+}
+</script>
+</body>
+</html>

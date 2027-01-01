@@ -1,0 +1,9 @@
+{
+  "slug": "tamagotchi",
+  "title": "Pocket Pals",
+  "maker": "Wozniak",
+  "category": "kids",
+  "description": "Pick a pet, tap it to make it bounce and earn coins, then buy hats, glasses, capes and silly tricks for it.",
+  "orientation": "portrait",
+  "icon": "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%23ffe2bd'/><path d='M14 32 L8 10 L28 21 Z' fill='%23f6a75c'/><path d='M50 32 L56 10 L36 21 Z' fill='%23f6a75c'/><path d='M15 28 L11 14 L24 22 Z' fill='%23ffb4a8'/><path d='M49 28 L53 14 L40 22 Z' fill='%23ffb4a8'/><circle cx='32' cy='38' r='21' fill='%23f6a75c'/><ellipse cx='32' cy='49' rx='12' ry='7' fill='%23fff1dc'/><circle cx='24' cy='36' r='3.5' fill='%232b2140'/><circle cx='40' cy='36' r='3.5' fill='%232b2140'/><circle cx='22.8' cy='34.8' r='1.2' fill='%23fff'/><circle cx='38.8' cy='34.8' r='1.2' fill='%23fff'/><path d='M27 44 Q32 49 37 44' stroke='%232b2140' stroke-width='2.5' fill='none' stroke-linecap='round'/><ellipse cx='17' cy='43' rx='4' ry='2.5' fill='%23ff8f7a' opacity='.6'/><ellipse cx='47' cy='43' rx='4' ry='2.5' fill='%23ff8f7a' opacity='.6'/><path d='M32 3 L45 21 L19 21 Z' fill='%23ff5fa2'/><path d='M22 15 L42 15 L44 18 L20 18 Z' fill='%23ffd93d'/><circle cx='32' cy='4' r='3.5' fill='%235ec8ff'/></svg>"
+}

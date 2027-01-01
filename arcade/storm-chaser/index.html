@@ -1,0 +1,926 @@
+<!-- reference: a 16-bit-era first-party weather arcade — Kenney Pixel Platformer dirt tiles at 2x tinted storm-green under a slate sky, Tiny Dungeon 16px sprites at 2x (the weatherman on the van roof, a red flask for the probe), a drawn two-tone funnel with rolling bands and a debris ring, rain streaks, lightning flashes, camera shake that grows as a twister nears; every action answered with a kit sound, a particle and a number. -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Storm Chaser — Tap Arcade</title>
+<style>
+  html,body{margin:0;padding:0;background:#141c2e;height:100%;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+  #game{width:100%;height:100%}
+  canvas{image-rendering:pixelated;image-rendering:crisp-edges}
+  #fatal{color:#fff;font:bold 16px monospace;padding:24px;line-height:1.5}
+  /* kit font, self-hosted next to the other assets — zero third-party origins */
+  @font-face{font-family:"Kenney Future Narrow";src:url("assets/fonts/KenneyFutureNarrow.ttf") format("truetype");font-display:swap}
+</style>
+<script src="assets/phaser.min.js"></script>
+<script src="assets/gamepad.js"></script>
+</head>
+<body>
+<div id="game"></div>
+<script>
+'use strict';
+// ===================== STORM CHASER — Phaser 3 overhaul =====================
+// Jim Cantore's design, kept: the van on a scrolling plains road, the radar with the storm cells, tornadoes to dodge,
+// A drops a weather probe for data points, B is a short speed burst; score = data points, 3 lives, game over and restart.
+const PW = 390, PH = 760;     // portrait base — touch: the deck under the road
+const LW = 844, LH = 390;     // landscape base — controller: no deck, the plains fill the phone
+let W = PW, H = PH;           // the live size: setLandscape() sets it, then the scene rebuilds at it
+const CHASE_TIME = 75;        // one chase = 75 s, then the sky clears
+const SAVE_KEY = 'stormchaser.hi';
+const FONT = '"Kenney Future Narrow", "Courier New", Courier, monospace';
+const RM = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+const TAU = Math.PI * 2;
+const rnd = (a, b)=>a + Math.random() * (b - a);
+const clamp = Phaser.Math.Clamp;
+const lerp = Phaser.Math.Linear;
+
+// Pixel Platformer packed tile index = row*20 + col (18 px); Tiny Dungeon = row*12 + col (16 px)
+const PP = { ground: 4, road: 5, bush: 16, bush2: 17, sprouts: 124, tree: 96 };
+const BG = { cloud: 8, cloud2: 10, canopy: 15 };
+const TD = { driver: 98, probe: 115 };
+
+// ---------------------------- save ----------------------------
+let hi = 0;
+try { hi = parseInt(localStorage.getItem(SAVE_KEY) || '0', 10) || 0; } catch (e){}
+function saveHi(){ try { localStorage.setItem(SAVE_KEY, String(hi)); } catch (e){} }
+
+// ---------------------------- small helpers (the Pocket Pals bench) ----------------------------
+function tx(sc, x, y, str, size, color, opts){
+  const t = sc.add.text(x, y, str, Object.assign({ fontFamily:FONT, fontSize:size+'px', fontStyle:'normal', color:color }, opts||{})).setOrigin(0.5);
+  t.setShadow(1, 2, '#000000', 0, true, true);
+  return t;
+}
+function panel(sc, x, y, w, h, key, depth){
+  const n = sc.add.nineslice(x, y, key||'ui-grey', undefined, w, h, 12, 12, 12, 12);
+  if (depth !== undefined) n.setDepth(depth);
+  return n;
+}
+function kitButton(sc, x, y, color, o){
+  o = o || {};
+  const scale = o.scale || 1.5, size = Math.round(48*scale);
+  const c = sc.add.container(x, y);
+  const b = sc.add.image(0,0,'ui-'+color).setScale(scale);
+  c.btn = b;
+  const items = [b];
+  if (o.glyph){ items.push(sc.add.image(0, o.glyphY || 0, o.glyph).setScale(o.glyphScale || 2)); }
+  if (o.label){ items.push(tx(sc, 0, o.labelY || 0, o.label, o.fontSize || 16, o.textColor || '#1a1626').setShadow(0,0,'#000000',0,false,false)); }
+  if (o.sub){ items.push(tx(sc, 0, o.subY == null ? 16 : o.subY, o.sub, 10, o.subColor || '#1a1626').setShadow(0,0,'#000000',0,false,false)); }
+  c.add(items);
+  c.setSize(size, size);
+  if (o.onDown || o.onUp){
+    c.setInteractive();
+    c.on('pointerdown', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); b.setTexture('ui-'+color+'_pressed'); c.setScale(0.94); if (o.onDown) o.onDown(); });
+    const up = ()=>{ b.setTexture('ui-'+color); c.setScale(1); if (o.onUp) o.onUp(); };
+    c.on('pointerup', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); up(); });
+    c.on('pointerout', up);
+  }
+  return c;
+}
+function sfx(sc, key, vol, rate){
+  try { if (sc.sound.get('s-'+key)) sc.sound.play('s-'+key, { volume: vol == null ? 0.7 : vol, rate: rate || 1 }); }catch(e){}
+}
+function burst(sc, tex, x, y, n, cfg){
+  cfg = cfg || {};
+  const e = sc.add.particles(0, 0, tex, Object.assign({ speed:{min:50,max:150}, lifespan:{min:300,max:650}, scale:{start:1,end:0}, gravityY:250, emitting:false }, cfg)).setDepth(60);
+  e.explode(RM ? Math.max(1, n >> 1) : n, x, y);
+  sc.time.delayedCall(900, ()=>e.destroy());
+  return e;
+}
+function flash(sc, r, g, b, ms){ if (!RM) sc.cameras.main.flash(ms || 160, r, g, b); }
+function hitStop(sc, ms){ sc.tweens.pauseAll(); sc.time.delayedCall(ms, ()=>sc.tweens.resumeAll()); }
+function pop(sc, x, y, str, color, size){
+  const t = tx(sc, x, y, str, size || 16, color || '#ffffff').setDepth(150).setScale(0.5);
+  sc.tweens.add({ targets:t, scale:1, duration:160, ease:'Back.easeOut' });
+  sc.tweens.add({ targets:t, y:y-46, alpha:0, duration:750, delay:200, ease:'Cubic.easeOut', onComplete:()=>t.destroy() });
+}
+
+// ---------------------------- controller = widescreen ----------------------------
+// a pad connects → landscape base, no deck, fullscreen; it disconnects → the touch layout is back (gamepad.js does the asking)
+function padMode(){ return !!(window.PAD && PAD.mode === 'pad'); }
+function setLandscape(on){
+  W = on ? LW : PW; H = on ? LH : PH;
+  // setGameSize, not resize: in Phaser 3.90 resize() leaves the FIT display size at the old base
+  try { window.game.scale.setGameSize(W, H); } catch (e) {}
+  window.game.scene.getScenes(true).forEach(sc=>{ if (sc.sys.settings.key !== 'Preload') sc.scene.restart(); });
+}
+// both layouts up front: portrait 390x760 for touch, landscape 844x390 for the pad.  Same road, same rules; the landscape
+// forward run is shorter (250 px vs 420), so every forward speed takes L.spd (0.6) and the reaction time is the same.
+function titleLayout(){
+  if (!padMode()) return { W:PW, H:PH, horizon:150, propY:[180, 760], sky:{ x:195, y:62, w:390, h:150 }, ground:{ x:195, y:455, w:390, h:610 }, road:{ x:195, y:455, w:200, h:610 }, canopy:{ x:195, y:138, w:390, h:26 },
+    logo:{ x:195, y:118, w:324, h:130 }, nameY:76, chaserY:120, subY:160, hero:{ x:150, y:430 }, demoT:{ x:285, y:300, r:36 }, promptY:496, instrY:[538, 558], hiY:580, creditY:26, deck:true };   // the deck starts at 592: hints and BEST fit above it, the credit sits in the sky above the logo
+  return { W:LW, H:LH, horizon:96, propY:[112, 390], sky:{ x:422, y:40, w:844, h:100 }, ground:{ x:422, y:243, w:844, h:294 }, road:{ x:422, y:243, w:300, h:294 }, canopy:{ x:422, y:84, w:844, h:26 },
+    logo:{ x:180, y:118, w:324, h:130 }, nameY:76, chaserY:120, subY:160, hero:{ x:620, y:320 }, demoT:{ x:760, y:210, r:34 }, promptY:246, instrY:[292, 314], hiY:338, creditY:366, deck:false };
+}
+function playLayout(){
+  if (!padMode()) return { W:PW, H:PH, horizon:150, spd:1, roadX0:95, roadW:200, roadCx:195, vanMin:112, vanMax:278, vanY0:430, vanMinY:190, vanMaxY:535,
+    spawnY:150, despawnY:820, propY:[170, 760], tokenStopY:520,        // spawnY = the horizon: twisters touch down ON the line
+    sky:{ x:195, y:62, w:390, h:150 }, ground:{ x:195, y:455, w:390, h:610 }, road:{ x:195, y:455, w:200, h:610 }, canopy:{ x:195, y:138, w:390, h:26 },
+    hud:{ heartsX:54, heartsY:26, heartGap:26, scoreX:195, scoreY:24, barY:52, barW:140, radar:{ x:338, y:58, r:34 }, pause:{ x:24, y:26 }, hint:null },
+    deck:true, deckPanel:{ x:195, y:676, w:390, h:168 }, dpad:{ cx:74, cy:666, gap:50 }, A:{ x:318, y:668, scale:1.5 }, B:{ x:232, y:700, scale:1.25 },
+    warnY:300, goY:330, over:{ w:320, h:260, y:400 } };
+  return { W:LW, H:LH, horizon:96, spd:0.6, roadX0:272, roadW:300, roadCx:422, vanMin:290, vanMax:554, vanY0:290, vanMinY:150, vanMaxY:330,
+    spawnY:96, despawnY:440, propY:[112, 390], tokenStopY:318,
+    sky:{ x:422, y:40, w:844, h:100 }, ground:{ x:422, y:243, w:844, h:294 }, road:{ x:422, y:243, w:300, h:294 }, canopy:{ x:422, y:84, w:844, h:26 },
+    hud:{ heartsX:54, heartsY:24, heartGap:26, scoreX:422, scoreY:22, barY:50, barW:140, radar:{ x:784, y:50, r:30 }, pause:{ x:160, y:24 }, hint:{ x:422, y:376, text:'STICK DRIVE · A DROP · B BOOST · START PAUSE' } },
+    deck:false, deckPanel:null, dpad:null, A:null, B:null,
+    warnY:170, goY:200, over:{ w:420, h:190, y:195 } };
+}
+
+// ---------------------------- generated textures (zero-asset parts) ----------------------------
+function pat(g, rows, ox, oy, colors){
+  rows.forEach((row, y)=>{ for (let x=0; x<row.length; x++){ const c = colors[row[x]]; if (c){ g.fillStyle(c); g.fillRect(ox+x, oy+y, 1, 1); } } });
+}
+function makeTextures(sc){
+  if (sc.textures.exists('px')) return;
+  const g = sc.add.graphics();
+  g.fillStyle(0xffffff); g.fillRect(0,0,4,4); g.generateTexture('px',4,4); g.clear();
+  pat(g, ['..X..','.XXX.','XXXXX','.XXX.','..X..'], 0, 0, {X:0xffffff}); g.generateTexture('spark',5,5); g.clear();
+  pat(g, ['.XX.XX.','XXXXXXX','XXXXXXX','.XXXXX.','..XXX..','...X...'], 0, 0, {X:0xff5147}); g.generateTexture('heart',7,6); g.clear();
+  pat(g, ['..##..','.#$$#.','#$$$$#','#$$$$#','#$$$$#','#$$$$#','.#$$#.'], 0, 0, {'#':0x3a2a3a,'$':0x3a2a3a}); g.generateTexture('heart-off',7,6); g.clear();
+  g.fillStyle(0xbfe8ff, 0.75); g.fillRect(0,0,1,7); g.generateTexture('rain',1,7); g.clear();
+  g.fillStyle(0xdff1ff); g.fillRect(1,1,4,4); g.fillStyle(0x8bbbe6); g.fillRect(0,2,1,3); g.fillRect(5,1,1,3); g.fillRect(1,0,3,1); g.fillRect(2,5,3,1); g.generateTexture('hail',6,6); g.clear();
+  // sun token 13x13: eight rays, orange rim, yellow disc, a brown face
+  pat(g, ['......X......','......X......','..X...X...X..','...X..X..X...','....#####....','..##$$$$$##..','XX#$$$$$$$#XX','XX#$K$$$K$#XX','..##$KKK$##..','....#####....','...X..X..X...','..X...X...X..','......X......'],
+    0, 0, {X:0xffcf33,'#':0xb3541e,'$':0xffcf33,'K':0xb3541e});
+  g.generateTexture('sun',13,13); g.clear();
+  // weather balloon 10x16: teal envelope, white highlight, string, tan instrument box
+  pat(g, ['...####..','..#$$$$#.','#$$$$$$$#','#$+$$$$$#','#$$$$$$$#','#$$$$$$$#','.#$$$$$#.','..#$$$#..','...#X#...','....X....','....X....','...###...','...#K#...','...#K#...','...###...'], 0, 0, {'#':0x1f5f7a,'$':0x38b6e0,'+':0xd8f4ff,'X':0xe8e8e8,'K':0x7e6b4f});
+  g.generateTexture('balloon',10,16); g.clear();
+  // road centre dash: 6 px wide, 24 px long, then transparent to the 62 px period
+  g.fillStyle(0xffe9a3); g.fillRect(0,0,6,24); g.generateTexture('dash',6,62); g.clear();
+  // sky: 150 rows, slate top to a sick green-grey at the horizon
+  for (let y=0; y<150; y++){ const t = y/149; const r = Math.round(lerp(0x14, 0x3f, t)), gg = Math.round(lerp(0x1c, 0x5a, t)), b = Math.round(lerp(0x2e, 0x4e, t)); g.fillStyle((r<<16)|(gg<<8)|b); g.fillRect(0,y,1,1); }
+  g.generateTexture('sky',1,150); g.clear();
+  // soft ground shadow
+  g.fillStyle(0x000000, 0.5); [14,22,27,30,32,32,30,27,22,14].forEach((w,y)=>g.fillRect(16-Math.ceil(w/2), y, w, 1));
+  g.fillStyle(0x000000, 0.5); [0,0,16,22,26,26,22,16,0,0].forEach((w,y)=>{ if (w) g.fillRect(16-Math.ceil(w/2), y, w, 1); });
+  g.generateTexture('softshadow',32,10); g.clear();
+  // D-pad triangle (points up; the other three are this one rotated) and the pause bars
+  pat(g, ['....X....','...XXX...','..XXXXX..','.XXXXXXX.','XXXXXXXXX'], 0, 0, {X:0x1a1626}); g.generateTexture('tri',9,5); g.clear();
+  g.fillStyle(0x1a1626); g.fillRect(0,0,3,10); g.fillRect(5,0,3,10); g.generateTexture('g-pause',8,10); g.clear();
+  // radar dish 12x8: a bowl seen from the side (wide rim, curved underside, a feed stub on top), spun in play
+  pat(g, ['..########..','.#$$$$$$$$#.','.#$$$$$$$$#.','..#$$$$$$#..','...#$$$$#...','....#$$#....','.....##.....','.....##.....'], 0, 0, {'#':0x3f2631,'$':0xc0cbdc});
+  g.fillStyle(0xff5147); g.fillRect(5,0,2,1);
+  g.generateTexture('dish',12,8); g.clear();
+  // the van, Tiny Dungeon palette at 1 px source (48x26), origin bottom-centre; 2x in play.  Side view, cab to the right.
+  const K = 0x3f2631, R = 0xe84537, HR = 0xff706d, DR = 0xa52a22, GL = 0xc0cbdc, GM = 0x8b9bb4, T = 0x262b44, L = 0xffe9a3, BL = 0x52607c;
+  // wheels
+  [[7,16],[33,16]].forEach(([x,y])=>{ g.fillStyle(T); g.fillRect(x+1,y,6,1); g.fillRect(x,y+1,8,6); g.fillRect(x+1,y+7,6,1); g.fillStyle(GM); g.fillRect(x+3,y+3,2,2); });
+  // body outline + fill
+  g.fillStyle(K); g.fillRect(2,5,44,16); g.fillStyle(R); g.fillRect(3,6,42,14);
+  g.fillStyle(HR); g.fillRect(3,6,42,1); g.fillStyle(DR); g.fillRect(3,16,42,4);
+  // windows: rear (darker) and cab (light), with a pillar between
+  g.fillStyle(K); g.fillRect(7,8,13,6); g.fillRect(23,8,11,6); g.fillRect(35,7,9,7);
+  g.fillStyle(GM); g.fillRect(8,9,11,4); g.fillStyle(GL); g.fillRect(24,9,9,4); g.fillRect(36,8,7,5);
+  // door line, handle, bumper, lights
+  g.fillStyle(K); g.fillRect(22,14,1,4); g.fillStyle(GM); g.fillRect(25,14,3,1); g.fillRect(2,19,44,1);
+  g.fillStyle(L); g.fillRect(44,11,2,3); g.fillStyle(HR); g.fillRect(2,11,2,3);
+  // roof rack (behind the weatherman) and the antenna
+  g.fillStyle(K); g.fillRect(5,4,30,1); g.fillStyle(BL); g.fillRect(6,3,28,1);
+  g.fillStyle(GL); g.fillRect(42,0,1,5); g.fillStyle(HR); g.fillRect(41,0,3,1);
+  g.generateTexture('van',48,26); g.clear();
+  // radar face: dark green disc, rim, cross lines (blips and the sweep are drawn over it in play)
+  const R2 = 36;
+  for (let y=0; y<R2*2; y++) for (let x=0; x<R2*2; x++){ const d = Math.hypot(x-R2+0.5, y-R2+0.5); if (d <= R2){ g.fillStyle(d > R2-2 ? 0x2e8b57 : 0x06281c); g.fillRect(x,y,1,1); } }
+  g.fillStyle(0x2e8b57, 0.45); g.fillRect(6,R2-1,R2*2-12,1); g.fillRect(R2-1,6,1,R2*2-12);
+  g.fillStyle(0x2e8b57, 0.3); g.fillRect(R2-12, R2-9, 24, 1); g.fillRect(R2-9, R2-24, 1, 48);
+  g.generateTexture('radar',R2*2,R2*2); g.clear();
+  // sweep: a fading green wedge, origin at the centre end
+  for (let x=0; x<32; x++){ g.fillStyle(0x50ffaa, 0.9*(1-x/32)); g.fillRect(x,0,1,2); }
+  g.generateTexture('sweep',32,2); g.clear();
+  // vignette of danger: a 2 px red frame drawn as four edge strips, alpha set in play
+  g.generateTexture('vignette',4,4); g.clear();
+  g.destroy();
+}
+
+// the engine hum — no kit sample is an engine loop, so this one is synthesized: a sawtooth through a lowpass whose
+// pitch follows the van's speed; created on the game's own (already unlocked) WebAudio context when the run starts
+const Engine = {
+  node: null,
+  start(sc){
+    try {
+      if (this.node) return;
+      const ctx = sc.sound.context; if (!ctx) return;
+      const o = ctx.createOscillator(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+      o.type = 'sawtooth'; o.frequency.value = 48; f.type = 'lowpass'; f.frequency.value = 320; g.gain.value = 0.0;
+      o.connect(f); f.connect(g); g.connect(ctx.destination); o.start();
+      this.node = { o, g, f };
+    } catch (e){}
+  },
+  set(rate, boost){
+    if (!this.node) return;
+    const t = this.node.o.context.currentTime;
+    this.node.o.frequency.setTargetAtTime(rate ? 48 + (boost ? 60 : 0) + Math.min(20, rate*8) : 0, t, 0.05);
+    this.node.g.gain.setTargetAtTime(rate ? (boost ? 0.09 : 0.06) : 0, t, 0.08);
+  },
+  stop(){ if (!this.node) return; const t = this.node.o.context.currentTime; this.node.g.gain.setTargetAtTime(0, t, 0.08); }
+};
+
+// ============================= PRELOAD =============================
+class Preload extends Phaser.Scene {
+  constructor(){ super('Preload'); }
+  preload(){
+    const g = this.add.graphics();
+    tx(this, W/2, H/2-20, 'LOADING...', 14, '#ffffff');
+    const draw = (p)=>{ g.clear(); g.fillStyle(0x2a2440); g.fillRect(W/2-140, H/2+20, 280, 14); g.fillStyle(0x6d6488); g.fillRect(W/2-140, H/2+20, 280, 2); g.fillStyle(0xffd93d); g.fillRect(W/2-138, H/2+22, 276*p, 10); };
+    draw(0);
+    this.load.on('progress', draw);
+    this.load.spritesheet('pp', 'assets/pp-tiles.webp', { frameWidth:18, frameHeight:18 });
+    this.load.spritesheet('bg', 'assets/pp-bg.webp', { frameWidth:24, frameHeight:24 });
+    this.load.spritesheet('td', 'assets/td.webp', { frameWidth:16, frameHeight:16 });
+    ['blue','green','grey','red','yellow'].forEach(c=>{ this.load.image('ui-'+c, 'assets/ui/'+c+'.webp'); this.load.image('ui-'+c+'_pressed', 'assets/ui/'+c+'_pressed.webp'); });
+    SOUNDS.forEach(k=>this.load.audio('s-'+k, 'assets/audio/'+k+'.ogg'));
+  }
+  create(){
+    makeTextures(this);
+    const go = ()=>this.scene.start('Title');
+    if (document.fonts && document.fonts.load){
+      Promise.race([ document.fonts.load('16px "Kenney Future Narrow"'), new Promise(r=>setTimeout(r, 1500)) ]).then(go, go);
+    } else go();
+  }
+}
+const SOUNDS = ['drop','launch','data','pickup','balloon','thunder','hit','boost','poof','warn','ping','lose','win','tap','switch','click'];
+
+// the world both scenes paint: sky, treeline, ground, road — scroll() moves it under the van
+function buildWorld(sc, L){
+  sc.sky = sc.add.image(L.sky.x, L.sky.y, 'sky').setOrigin(0.5, 0).setDisplaySize(L.sky.w, L.sky.h + 60).setDepth(-5);
+  sc.clouds = sc.add.tileSprite(L.sky.x, L.sky.y + 26, L.sky.w, 76, 'bg', BG.cloud).setTileScale(2).setTint(0x8a94a8).setDepth(-4);
+  sc.clouds2 = sc.add.tileSprite(L.sky.x, L.sky.y + 2, L.sky.w, 50, 'bg', BG.cloud2).setTileScale(2).setTint(0x5a6478).setDepth(-3);
+  // the storm wall: a heavy dark cloud bank resting on the treeline, so the horizon reads as clouds meeting the plain (twisters stand on this line)
+  sc.cloudBank = sc.add.tileSprite(L.sky.x, L.horizon - 16, L.sky.w, 52, 'bg', BG.cloud).setTileScale(2).setTint(0x3d4454).setDepth(-2.5);
+  sc.canopy = sc.add.tileSprite(L.canopy.x, L.canopy.y, L.canopy.w, L.canopy.h, 'bg', BG.canopy).setTileScale(1).setTint(0x2c4a3a).setDepth(-2);
+  // the kit's brown dirt tile tinted to prairie green: (c0,80,40) x 0x5cf0c7 = (69,120,50)
+  sc.ground = sc.add.tileSprite(L.ground.x, L.ground.y, L.ground.w, L.ground.h, 'pp', PP.ground).setTileScale(2).setTint(0x5cf0c7).setDepth(-1);
+  sc.road = sc.add.tileSprite(L.road.x, L.road.y, L.road.w, L.road.h, 'pp', PP.road).setTileScale(2).setTint(0x9a8f88).setDepth(0);
+  sc.add.rectangle(L.road.x - L.road.w/2 - 3, L.road.y, 6, L.road.h, 0x3a2a3a).setDepth(1);
+  sc.add.rectangle(L.road.x + L.road.w/2 + 3, L.road.y, 6, L.road.h, 0x3a2a3a).setDepth(1);
+  sc.add.rectangle(L.canopy.x, L.horizon, L.canopy.w, 3, 0x3f2631).setDepth(1);
+  sc.dashes = sc.add.tileSprite(L.roadCx, L.road.y, 6, L.road.h, 'dash').setDepth(2);
+  // plains props: kit bushes, tufts and a tree, scattered off the road, riding the ground's scroll
+  sc.props = [];
+  const kinds = [PP.bush, PP.sprouts, PP.bush2, PP.sprouts, PP.tree, PP.bush, PP.sprouts, PP.bush2, PP.tree, PP.sprouts, PP.bush, PP.sprouts, PP.bush2, PP.bush];
+  for (let i=0; i<14; i++){
+    const f = kinds[i % kinds.length];
+    const p = sc.add.image(0, 0, 'pp', f).setScale(2).setDepth(3);
+    p.side = i % 2 ? 1 : -1;
+    placeProp(p, L, rnd(L.propY[0], L.propY[1]));
+    sc.props.push(p);
+  }
+}
+function placeProp(p, L, y){
+  const half = p.width * p.scaleX / 2;
+  const outer = L.W/2 - half - 4, inner = L.roadW/2 + 14 + half;
+  p.x = L.roadCx + p.side * rnd(inner, Math.max(inner + 1, outer));
+  p.y = y;
+}
+function scrollWorld(sc, L, dy, dt){
+  sc.ground.tilePositionY += dy; sc.road.tilePositionY += dy; sc.dashes.tilePositionY += dy;
+  sc.canopy.tilePositionY += dy * 0.5;
+  sc.clouds.tilePositionX -= 22 * dt; sc.clouds2.tilePositionX += 14 * dt; sc.cloudBank.tilePositionX -= 9 * dt;
+  sc.props.forEach(p=>{ p.y += dy; if (p.y > L.propY[1]) placeProp(p, L, L.propY[0]); });
+}
+
+// a tornado: one Graphics redrawn each frame — bands roll, the funnel sways, debris orbits, eyes glare
+function drawTornado(g, x, y, r, time){
+  g.clear();
+  g.fillStyle(0x000000, 0.28); g.fillEllipse(x, y + 4, r * 2.3, 10);
+  const bands = 9;
+  for (let i = bands-1; i >= 0; i--){
+    const t = i / (bands-1);
+    const w = r * (0.26 + 0.84 * (1 - t));
+    const yy = y - t * r * 2.2;
+    const sway = Math.sin(time * 5 + i * 0.9) * r * 0.14;
+    g.fillStyle(((i + Math.floor(time * 10)) % 2) ? 0x8f847a : 0x7d7269);
+    g.fillEllipse(x + sway, yy, w * 2, w * 0.72);
+    g.fillStyle(0xa89d92, 0.8); g.fillEllipse(x + sway, yy - w * 0.1, w * 1.1, w * 0.2);
+  }
+  g.fillStyle(0x5f564d); g.fillEllipse(x + Math.sin(time * 5) * r * 0.2, y - r * 2.3, r * 1.1, r * 0.5);
+  g.fillStyle(0x4a423b);
+  for (let k = 0; k < 8; k++){
+    const a = time * 5 + k * TAU / 8;
+    const dx = Math.cos(a) * r * 1.15, dyy = Math.sin(a) * 5;
+    g.fillRect(Math.round(x + dx), Math.round(y + dyy - 2 - (k % 3) * 3), 3, 3);
+  }
+  const ex = r * 0.34, ey = y - r * 0.15;
+  g.fillStyle(0xffffff); g.fillCircle(x - ex, ey, Math.max(3, r * 0.12)); g.fillCircle(x + ex, ey, Math.max(3, r * 0.12));
+  g.fillStyle(0x1a1a1a); g.fillCircle(x - ex, ey + 1, Math.max(1.5, r * 0.055)); g.fillCircle(x + ex, ey + 1, Math.max(1.5, r * 0.055));
+  g.lineStyle(2, 0x1a1a1a, 1);
+  g.lineBetween(x - ex - 5, ey - 7, x - ex + 3, ey - 4); g.lineBetween(x + ex + 5, ey - 7, x + ex - 3, ey - 4);
+}
+
+// the van: drawn body, the Tiny Dungeon weatherman on the roof, the dish spinning at the back, a floor shadow
+function buildVan(sc, depth){
+  const c = sc.add.container(0, 0).setDepth(depth);
+  c.add(sc.add.image(0, -4, 'softshadow').setScale(3.4, 1.4).setAlpha(0.5));
+  c.body = sc.add.image(0, 0, 'van').setOrigin(0.5, 1).setScale(2);
+  c.add(c.body);
+  c.dish = sc.add.image(-24, -50, 'dish').setScale(2).setOrigin(0.5, 1);
+  c.add(sc.add.rectangle(-24, -46, 2, 8, 0xc0cbdc));
+  c.add(c.dish);
+  // the weatherman (Tiny Dungeon sprite) stands on the roof line (-42 at 2x) and leans in the wind
+  c.driver = sc.add.image(14, -42, 'td', TD.driver).setScale(2).setOrigin(0.5, 1);
+  c.add(c.driver);
+  // the antenna's beacon: a 4x4 red light at the tip of the mast, blinking in update
+  c.light = sc.add.image(36, -52, 'px').setTint(0xff5147);
+  c.add(c.light);
+  return c;
+}
+// the dish turns about its mast (a dish seen from the side narrows and widens as it spins)
+function spinDish(c, t, speed){ c.dish.scaleX = 2 * (0.3 + 0.7 * Math.abs(Math.sin(t * speed))); }
+
+// ============================= TITLE =============================
+class Title extends Phaser.Scene {
+  constructor(){ super('Title'); }
+  create(){
+    this.L = titleLayout();
+    const L = this.L;
+    this.started = false;
+    this.cameras.main.fadeIn(250, 0, 0, 0);
+    buildWorld(this, L);
+    // logo on a kit panel (130 tall: the subtitle sits inside it, clear of the bottom border).
+    // depth 10-12: above the road edges and the horizon line (depth 1), which used to seam straight through the panel and its tagline
+    panel(this, L.logo.x, L.logo.y, L.logo.w, L.logo.h, 'ui-grey', 10);
+    panel(this, L.logo.x, L.logo.y, L.logo.w-12, L.logo.h-12, 'ui-blue', 11);
+    tx(this, L.logo.x, L.nameY, 'STORM', 30, '#ffffff').setLetterSpacing(6).setDepth(12);
+    tx(this, L.logo.x, L.chaserY, 'CHASER', 40, '#ffd93d').setLetterSpacing(4).setDepth(12);
+    tx(this, L.logo.x, L.subY, 'TAP ARCADE WEATHER UNIT', 16, '#ffffff').setLetterSpacing(1).setDepth(12).setShadow(0, 0, '#000000', 0, false, false);
+    // the demo tornado rolls behind the van; the van bobs on the road
+    this.demoT = this.add.graphics().setDepth(20);
+    this.van = buildVan(this, 30).setPosition(L.hero.x, L.hero.y);
+    this.tweens.add({ targets:this.van, y:L.hero.y - 4, duration:700, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
+    this.tweens.add({ targets:this.van.driver, angle:{ from:-3, to:3 }, duration:900, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
+    // the one start prompt on a dark plate, so it reads in both phases of its blink
+    panel(this, L.logo.x, L.promptY, 232, 40, 'ui-grey', 29);
+    this.prompt = tx(this, L.logo.x, L.promptY, 'PRESS A TO START', 20, '#ffd93d').setLetterSpacing(2).setDepth(30);
+    this.tweens.add({ targets:this.prompt, alpha:0.35, duration:520, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
+    tx(this, L.logo.x, L.instrY[0], 'DODGE THE TWISTERS - READ THE RADAR', 14, '#ffffff');
+    tx(this, L.logo.x, L.instrY[1], 'A DROPS A PROBE - B IS A SPEED BURST', 14, '#ffffff');
+    this.hiTxt = tx(this, L.logo.x, L.hiY, 'BEST  ' + hi, 14, '#7effa0');
+    tx(this, L.logo.x, L.creditY, 'by Jim Cantore · rebuilt by Wozniak', 12, '#ffffff');
+    if (L.deck) this.buildDeck();
+    // any tap on the road starts too (kids tap anywhere); the deck's own buttons stop propagation
+    this.input.on('pointerdown', ()=>this.startRun());
+    // the sky is in a mood: a bolt every few seconds
+    this.boltTimer = rnd(2, 4); this.bolt = null;
+    if (this.input.keyboard){
+      ['A','Z','ENTER','SPACE'].forEach(k=>this.input.keyboard.on('keydown-'+k, ()=>this.startRun()));
+    }
+    // controller: A or START begins
+    if (window.PAD){
+      const un = [ PAD.on('A', ()=>this.startRun()), PAD.on('START', ()=>this.startRun()) ];
+      this.events.once('shutdown', ()=>un.forEach(f=>f()));
+    }
+  }
+  buildDeck(){
+    const L = this.L, D = playLayout();
+    // the deck under the title: the same parts as Play, so the hand learns it here (no pause button on a title)
+    panel(this, D.deckPanel.x, D.deckPanel.y, D.deckPanel.w, D.deckPanel.h, 'ui-grey', 100);
+    this.add.rectangle(D.deckPanel.x, D.deckPanel.y - D.deckPanel.h/2, D.deckPanel.w, 3, 0x3a2a3a).setDepth(100);
+    buildDeck(this, D, ()=>this.startRun(), ()=>this.startRun(), null, null);
+  }
+  startRun(){
+    if (this.started) return;
+    this.started = true;
+    sfx(this, 'click', 0.6);
+    this.cameras.main.fadeOut(260, 0, 0, 0);
+    this.cameras.main.once('camerafadeoutcomplete', ()=>this.scene.start('Play'));
+  }
+  update(time, dtMs){
+    const dt = Math.min(dtMs, 50) / 1000;
+    scrollWorld(this, this.L, 160 * dt, dt);
+    drawTornado(this.demoT, this.L.demoT.x, this.L.demoT.y, this.L.demoT.r, time / 1000);
+    spinDish(this.van, time / 1000, 3);
+    this.van.light.setAlpha(Math.floor(time / 350) % 2 ? 1 : 0.2);
+    // lightning on the title: a flash, a drawn bolt for a blink, a low thunder
+    this.boltTimer -= dt;
+    if (this.boltTimer <= 0){
+      this.boltTimer = rnd(3, 6);
+      flash(this, 230, 240, 255, 160); sfx(this, 'thunder', 0.35, 0.4);
+      if (this.bolt) this.bolt.destroy();
+      const g = this.add.graphics().setDepth(80); let bx = rnd(30, this.L.W - 30);
+      g.lineStyle(3, 0xeaf2ff, 1); g.beginPath(); g.moveTo(bx, 0);
+      for (let s=0; s<6; s++){ bx += rnd(-24, 24); g.lineTo(bx, (s+1) * 26); }
+      g.strokePath();
+      this.bolt = g;
+      this.time.delayedCall(160, ()=>{ if (this.bolt){ this.bolt.destroy(); this.bolt = null; } });
+    }
+  }
+}
+
+// the touch deck: D-pad (four kit buttons, held while the finger is down), A PROBE, B BOOST — each with a cooldown veil
+function buildDeck(sc, D, onA, onB, onHold, onPause){
+  const dirs = [['up',0,-1,0],['down',0,1,180],['left',-1,0,270],['right',1,0,90]];
+  sc.held = sc.held || { x:0, y:0 };
+  sc.dirBtns = {};
+  dirs.forEach(([k, dx, dy, ang])=>{
+    const b = kitButton(sc, D.dpad.cx + dx*D.dpad.gap, D.dpad.cy + dy*D.dpad.gap, 'blue', { scale:0.9, glyph:'tri', glyphScale:2, glyphY:1,
+      onDown: ()=>{ sc.held[k] = true; sfx(sc, 'tap', 0.3); }, onUp: ()=>{ sc.held[k] = false; } });
+    b.list[1].setAngle(ang).setY(ang === 180 ? -1 : 1);
+    b.setDepth(101); sc.dirBtns[k] = b;
+  });
+  sc.A = kitButton(sc, D.A.x, D.A.y, 'green', { scale:D.A.scale, label:'A', labelY:-9, fontSize:20, sub:'DROP', subY:12, onDown:onA }).setDepth(101);
+  // cooldown veil: a 4 px 'px' sheet over the button, anchored at the button's BOTTOM edge, draining top -> bottom.
+  // (it used to take the pixel height as a texture scale — 4x too tall, floating up over the road: the stray gray rectangle)
+  sc.A.veil = sc.add.image(D.A.x, D.A.y + Math.round(48*D.A.scale)/2, 'px').setOrigin(0.5, 1).setTint(0x0b1626).setAlpha(0.55).setDepth(102).setScale(Math.round(48*D.A.scale)/4, 0).setVisible(false);
+  sc.B = kitButton(sc, D.B.x, D.B.y, 'yellow', { scale:D.B.scale, label:'B', labelY:-8, fontSize:18, sub:'BOOST', subY:10, onDown:onB }).setDepth(101);
+  sc.B.veil = sc.add.image(D.B.x, D.B.y + Math.round(48*D.B.scale)/2, 'px').setOrigin(0.5, 1).setTint(0x0b1626).setAlpha(0.55).setDepth(102).setScale(Math.round(48*D.B.scale)/4, 0).setVisible(false);
+  if (onPause) { sc.pauseBtn = kitButton(sc, D.hud.pause.x, D.hud.pause.y, 'grey', { scale:0.75, glyph:'g-pause', glyphScale:2, onDown:onPause }).setDepth(101); }
+}
+
+// ============================= PLAY =============================
+class Play extends Phaser.Scene {
+  constructor(){ super('Play'); }
+  create(){
+    const L = this.L = playLayout();
+    this.cameras.main.fadeIn(300, 0, 0, 0);
+    this.state = 'PLAY';           // PLAY | WIN | LOSE
+    this.score = 0; this.lives = 3; this.timeLeft = CHASE_TIME; this.elapsed = 0;
+    this.invulnT = 0; this.probeCool = 0; this.boostT = 0; this.boostCool = 0; this.warnT = 0; this.overT = 0; this.newBest = false;
+    this.halted = false; this.overShown = false; this.shakeT = 0; this.boltT = 0;
+    this.tornadoes = []; this.pending = []; this.hails = []; this.tokens = []; this.probes = [];
+    this.warns = [{ t:22, done:false }, { t:50, done:false }];
+    this.tokT = 0.6; this.hazT = 1.4; this.boltTimer = rnd(5, 8);
+    this.scroll = 0;
+    window.__errors = window.__errors || [];
+
+    buildWorld(this, L);
+    this.rain = this.add.particles(0, 0, 'rain', { x:{ min:-20, max:L.W + 20 }, y:-12, speedY:{ min:520, max:680 }, speedX:60, lifespan:1400, alpha:{ min:0.45, max:0.7 }, scale:{ min:0.8, max:1.7 }, tint:[0xbfe8ff, 0x8bbbe6], frequency:24, quantity:1 }).setDepth(50);
+    this.van = buildVan(this, 30).setPosition(L.roadCx, L.vanY0);
+    this.vanX = L.roadCx; this.vanY = L.vanY0; this.tilt = 0;
+    this.buildHUD();
+    if (L.deck){
+      panel(this, L.deckPanel.x, L.deckPanel.y, L.deckPanel.w, L.deckPanel.h, 'ui-grey', 100);
+      this.add.rectangle(L.deckPanel.x, L.deckPanel.y - L.deckPanel.h/2, L.deckPanel.w, 3, 0x3a2a3a).setDepth(100);   // the cabinet's control-panel edge
+      buildDeck(this, L, ()=>this.pressA(), ()=>this.pressB(), null, ()=>this.setHalted(!this.halted));
+    }
+    this.bindInput();
+    // GO!
+    const go = tx(this, L.W/2, L.goY, 'GO!', 44, '#ffd93d').setDepth(300).setScale(0.3);
+    this.tweens.add({ targets:go, scale:1, duration:320, ease:'Back.easeOut' });
+    this.tweens.add({ targets:go, alpha:0, y:go.y - 40, duration:500, delay:700, ease:'Cubic.easeOut', onComplete:()=>go.destroy() });
+    Engine.start(this); Engine.set(1, false);
+  }
+
+  // ---------- HUD ----------
+  buildHUD(){
+    const L = this.L, Hm = L.hud;
+    this.hud = this.add.container(0, 0).setDepth(100);
+    // three heart slots right of the pause button (the first used to hide behind it): red = a life, dark = lost
+    this.hearts = [];
+    for (let i=0; i<3; i++){ const h = this.add.image(Hm.heartsX + i*Hm.heartGap, Hm.heartsY, 'heart').setScale(3); this.hearts.push(h); this.hud.add(h); }
+    // the DATA readout: the label, the number in big type, and the bar = data toward the best chase (full = you have matched it)
+    this.dataTarget = Math.max(hi, 100);
+    this.hud.add(tx(this, Hm.scoreX, Hm.scoreY - 12, 'DATA', 12, '#ffd93d').setLetterSpacing(3));
+    this.scoreTxt = tx(this, Hm.scoreX, Hm.scoreY + 8, '0', 28, '#ffffff'); this.hud.add(this.scoreTxt);
+    this.hud.add(this.add.rectangle(Hm.scoreX, Hm.barY, Hm.barW, 8, 0x0b1626, 0.7).setStrokeStyle(1, 0x3d5480));
+    this.barFill = this.add.image(Hm.scoreX - Hm.barW/2 + 1, Hm.barY, 'px').setOrigin(0, 0.5).setTint(0xffd93d).setScale(1, 1.5);
+    this.hud.add(this.barFill);
+    this.clockTxt = tx(this, Hm.scoreX, Hm.barY + 15, '0:00', 13, '#bfe8ff'); this.hud.add(this.clockTxt);
+    this.mphTxt = tx(this, Hm.scoreX, Hm.barY + 32, '0 MPH', 14, '#ffffff').setLetterSpacing(1); this.hud.add(this.mphTxt);   // speed, bottom of the HUD
+    this.radarC = this.add.container(Hm.radar.x, Hm.radar.y);
+    this.radarC.add(this.add.image(0, 0, 'radar').setScale(Hm.radar.r / 36));
+    this.sweep = this.add.image(0, 0, 'sweep').setOrigin(0, 0.5).setScale(Hm.radar.r / 36);
+    this.radarC.add(this.sweep);
+    this.blips = [];
+    for (let i=0; i<24; i++){ const b = this.add.image(0, 0, 'px').setScale(1.2).setVisible(false); this.blips.push(b); this.radarC.add(b); }
+    this.hud.add(this.radarC);
+    if (Hm.hint) this.hud.add(tx(this, Hm.hint.x, Hm.hint.y, Hm.hint.text, 12, '#cfd8e8'));
+    this.warnPanel = this.add.container(L.W/2, L.warnY).setDepth(300).setVisible(false);
+    const wt = tx(this, 0, 0, 'TORNADO WARNING!', 26, '#ffffff');
+    this.warnPanel.add(panel(this, 0, 0, wt.width + 60, 64, 'ui-red'));
+    this.warnPanel.add(wt);
+    this.warnPanel.add(tx(this, 0, 20, 'BIG ONE COMING - READ THE RADAR', 12, '#ffe9a3').setShadow(0,0,'#000000',0,false,false));
+    // danger vignette: four red edge strips whose alpha follows how close the nearest twister is
+    this.vig = this.add.graphics().setDepth(90);
+  }
+  refreshHUD(){
+    this.scoreTxt.setText(String(this.score));
+    this.hearts.forEach((h, i)=>h.setTexture(i < this.lives ? 'heart' : 'heart-off'));
+    const f = clamp(this.score / this.dataTarget, 0, 1);
+    this.barFill.scaleX = Math.max(0.01, (this.L.hud.barW - 2) / 4 * f);
+    this.barFill.setTint(f >= 1 ? 0x7effa0 : 0xffd93d);
+    const s = Math.ceil(this.timeLeft);
+    this.clockTxt.setText(Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')).setColor(s <= 15 ? '#ff5147' : '#bfe8ff');
+    this.mphTxt.setText(Math.round((this.scrollSpd || 0) * 45 / 240) + ' MPH');   // the road's scroll speed in arcade miles
+  }
+  syncRadar(time){
+    const L = this.L, R = L.hud.radar;
+    this.sweep.angle = (time / 1000) * 180;
+    let n = 0;
+    const blip = (x, dist, color, pulse, size)=>{
+      if (n >= this.blips.length) return;
+      const b = this.blips[n++];
+      const bx = ((x - L.roadX0) / L.roadW - 0.5) * R.r * 1.5;
+      const by = R.r * 0.55 - clamp(dist / (L.vanY0 - L.spawnY + 200), 0, 1) * R.r * 1.1;
+      b.setPosition(clamp(bx, -R.r + 6, R.r - 6), clamp(by, -R.r + 6, R.r - 6)).setTint(color).setVisible(true);
+      const s = (pulse ? 1.6 + Math.sin(time / 90) * 0.6 : 1.2) * (size || 1);
+      b.setScale(s, s);
+    };
+    this.pending.forEach(p=>blip(p.x, 900, 0xffe14d, true, 1.4));
+    this.tornadoes.forEach(t=>blip(t.x, this.vanY - t.y, 0xff4d3a, false, 1 + t.tier * 0.5));
+    this.hails.forEach(h=>blip(h.x, this.vanY - h.y, 0xdff1ff, false, 0.8));
+    this.tokens.forEach(k=>blip(k.x, this.vanY - k.y, k.balloon ? 0x38b6e0 : 0xffcf33, false, 0.9));
+    blip(this.vanX, 0, 0xffffff, false, 1.2);
+    for (let i=n; i<this.blips.length; i++) this.blips[i].setVisible(false);
+  }
+  toast(msg){
+    if (this.toastC) this.toastC.destroy();
+    const c = this.add.container(this.L.W/2, this.L.horizon + 60).setDepth(300);
+    const t = tx(this, 0, 0, msg, 12, '#ffffff');
+    c.add(panel(this, 0, 0, t.width + 28, 30, 'ui-blue')); c.add(t);
+    c.setScale(0.6);
+    this.tweens.add({ targets:c, scale:1, duration:200, ease:'Back.easeOut' });
+    this.toastC = c;
+    this.time.delayedCall(1400, ()=>{ if (c.active) this.tweens.add({ targets:c, y:c.y - 18, alpha:0, duration:220, onComplete:()=>{ c.destroy(); if (this.toastC === c) this.toastC = null; } }); });
+  }
+
+  // ---------- input ----------
+  bindInput(){
+    const kb = this.input.keyboard;
+    this.keys = kb ? kb.createCursorKeys() : { left:{isDown:false}, right:{isDown:false}, up:{isDown:false}, down:{isDown:false} };
+    this.wasd = kb ? kb.addKeys('W,A,S,D') : { W:{isDown:false}, A:{isDown:false}, S:{isDown:false}, D:{isDown:false} };
+    if (kb){
+      kb.on('keydown-Z', ()=>this.pressA()); kb.on('keydown-SPACE', ()=>this.pressA());
+      kb.on('keydown-X', ()=>this.pressB());
+      kb.on('keydown-ENTER', ()=>this.pressA());
+      kb.on('keydown-P', ()=>this.setHalted(!this.halted)); kb.on('keydown-ESC', ()=>this.setHalted(!this.halted));
+    }
+    if (window.PAD){
+      const un = [ PAD.on('A', ()=>this.pressA()), PAD.on('B', ()=>this.pressB()), PAD.on('START', ()=>this.setHalted(!this.halted)) ];
+      this.events.once('shutdown', ()=>un.forEach(f=>f()));
+    }
+    // a tap anywhere is A on the end screens — kids tap the screen, not the button
+    this.input.on('pointerdown', ()=>{ if (this.state !== 'PLAY') this.pressA(); });
+  }
+  moveInput(){
+    let x = 0, y = 0;
+    const k = this.keys, w = this.wasd, h = this.held || {};
+    if (k.left.isDown || w.A.isDown || h.left) x -= 1;
+    if (k.right.isDown || w.D.isDown || h.right) x += 1;
+    if (k.up.isDown || w.W.isDown || h.up) y -= 1;
+    if (k.down.isDown || w.S.isDown || h.down) y += 1;
+    if (window.PAD){ const a = PAD.axis(); if (Math.abs(a.x) > Math.abs(x)) x = a.x; if (Math.abs(a.y) > Math.abs(y)) y = a.y; }
+    return { x, y };
+  }
+  pressA(){
+    if (this.halted) { this.setHalted(false); return; }
+    if (this.state !== 'PLAY'){ if (this.overT > 0.8) this.restart(); return; }
+    if (this.probeCool > 0){ sfx(this, 'tap', 0.3); return; }
+    this.probeCool = 1.1;
+    // A = DROP: the probe tumbles out the back, lands on the road behind the van and rides the road away
+    const p = this.add.image(this.vanX, this.vanY - 6, 'td', TD.probe).setScale(1.5).setDepth(35);
+    p.vy = 60; p.floor = this.vanY + 18; p.life = 0; p.bounces = 0; p.landed = false; p.lit = false;
+    this.probes.push(p);
+    sfx(this, 'launch', 0.5);
+    burst(this, 'spark', this.vanX, this.vanY + 6, 4, { tint:[0xffffff, 0xffd93f], speed:{min:20,max:60}, scale:{start:0.8,end:0}, lifespan:300 });
+    this.tweens.add({ targets:this.van.driver, y:this.van.driver.y + 4, duration:80, yoyo:true });
+  }
+  // a landed probe reads the storm: any twister within 120 px lights it up for DATA
+  probeRead(p){
+    for (const t of this.tornadoes){
+      if (t.td > 0) continue;
+      const d = Math.hypot(p.x - t.x, p.y - t.y);
+      if (d <= 120){
+        p.lit = true;
+        const close = d <= 60, pts = close ? 80 : 50;
+        p.glow = this.add.image(p.x, p.y, 'spark').setScale(5).setTint(0x7effa0).setBlendMode(Phaser.BlendModes.ADD).setDepth(34);
+        sfx(this, 'data', 0.7); if (close) sfx(this, 'ping', 0.5);
+        burst(this, 'spark', p.x, p.y, 14, { tint:[0x7effa0, 0xffffff, 0xffd93d], speed:{min:60,max:180}, gravityY:120 });
+        this.addScore(pts, p.x, p.y - 24, close ? 'DIRECT READ! +' + pts : 'DATA! +' + pts, '#7effa0');
+        return;
+      }
+    }
+  }
+  pressB(){
+    if (this.halted || this.state !== 'PLAY') return;
+    if (this.boostCool > 0 || this.boostT > 0){ sfx(this, 'tap', 0.3); return; }
+    this.boostT = 1.4; this.boostCool = 5;
+    sfx(this, 'boost', 0.6);
+    flash(this, 255, 255, 255, 120);
+    this.tweens.add({ targets:this.van.body, scaleX:2.15, scaleY:1.9, duration:90, yoyo:true });
+    pop(this, this.vanX, this.vanY - 70, 'BOOST!', '#7ecbff', 15);
+  }
+  // the storm wall under a bolt: lit for the flash, back to slate after
+  skyLit(on){
+    if (!this.cloudBank) return;
+    this.cloudBank.setTint(on ? 0x9aa8c0 : 0x3d4454); this.clouds.setTint(on ? 0xd8e0f0 : 0x8a94a8); this.clouds2.setTint(on ? 0x8890a8 : 0x5a6478);
+  }
+  restart(){
+    if (this.restarting) return;   // the deck's A and the anywhere-tap both land here on the same frame
+    this.restarting = true;
+    sfx(this, 'click', 0.5);
+    Engine.stop();
+    this.cameras.main.fadeOut(260, 0, 0, 0);
+    this.cameras.main.once('camerafadeoutcomplete', ()=>this.scene.restart());
+  }
+  setHalted(on){
+    if (on === this.halted || this.state !== 'PLAY') return;
+    this.halted = on;
+    if (!this.pauseRoot){
+      const L = this.L, pw = L.deck ? 300 : 420, ph = L.deck ? 150 : 110;
+      const c = this.add.container(0, 0).setDepth(500);
+      const dim = this.add.rectangle(L.W/2, L.H/2, L.W, L.H, 0x0b1626, 0.62).setInteractive();
+      dim.on('pointerdown', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); this.setHalted(false); });
+      c.add(dim);
+      c.add(panel(this, L.W/2, L.H/2, pw, ph));
+      c.add(panel(this, L.W/2, L.H/2, pw-12, ph-12, 'ui-blue'));
+      c.add(tx(this, L.W/2, L.H/2 - 22, 'PAUSED', L.deck ? 28 : 24, '#ffd93d'));
+      c.add(tx(this, L.W/2, L.H/2 + 18, padMode() ? 'PRESS START TO RESUME' : 'TAP TO RESUME', 12, '#ffffff'));
+      this.pauseRoot = c.setVisible(false);
+    }
+    if (on){
+      this.pauseRoot.setVisible(true).setAlpha(0);
+      this.tweens.pauseAll(); this.time.paused = true;
+      this.tweens.add({ targets:this.pauseRoot, alpha:1, duration:150 });
+      Engine.set(0, false);
+      sfx(this, 'switch', 0.5);
+    } else {
+      this.tweens.resumeAll(); this.time.paused = false;
+      const r = this.pauseRoot;
+      this.tweens.add({ targets:r, alpha:0, duration:150, onComplete:()=>r.setVisible(false) });
+      sfx(this, 'click', 0.5);
+    }
+  }
+
+  // ---------- spawning ----------
+  progress(){ return clamp(this.elapsed / CHASE_TIME, 0, 1); }
+  // perspective: a twister is small on the horizon and full size by the van's row
+  tScale(t){ return lerp(0.55, 1, clamp((t.y - this.L.horizon) / (this.L.vanY0 - this.L.horizon), 0, 1)); }
+  spawnTornado(x, tier){
+    const L = this.L;
+    // td = touch-down: the funnel forms standing ON the horizon line (0.45 s), then advances down the road
+    this.tornadoes.push({ x, bx:x, y:L.horizon, tier, r:[22,32,44][tier], sp:(95 + tier*16 + this.progress()*55) * L.spd, ph:rnd(0, TAU), td:0.45, g:this.add.graphics().setDepth(20) });
+  }
+  spawnHail(){
+    const L = this.L;
+    this.hails.push({ x:rnd(L.roadX0 + 10, L.roadX0 + L.roadW - 10), y:L.spawnY, sp:(230 + this.progress()*90) * L.spd, dr:rnd(-30, 30), img:this.add.image(0, 0, 'hail').setScale(2).setDepth(25) });
+  }
+  spawnToken(){
+    const L = this.L, balloon = Math.random() < 0.22;
+    const k = { x:rnd(L.roadX0 + 28, L.roadX0 + L.roadW - 28), y:L.spawnY, balloon, ph:rnd(0, TAU), img:this.add.image(0, 0, balloon ? 'balloon' : 'sun').setScale(balloon ? 2 : 2.2).setDepth(26) };
+    this.tokens.push(k);
+  }
+
+  // ---------- scoring ----------
+  addScore(n, x, y, txt, c){
+    this.score += n;
+    pop(this, x, y, txt || ('+' + n), c || '#ffd93d', 18);
+    this.tweens.add({ targets:this.scoreTxt, scale:1.25, duration:90, yoyo:true });
+  }
+  hurt(){
+    if (this.invulnT > 0 || this.state !== 'PLAY') return;
+    this.lives--; this.invulnT = 1.6;
+    sfx(this, 'hit', 0.8);
+    flash(this, 255, 70, 50, 140);
+    if (!RM) this.cameras.main.shake(220, 0.012);
+    pop(this, this.vanX, this.vanY - 80, 'OUCH!', '#ff6b5e', 20);
+    burst(this, 'spark', this.vanX, this.vanY - 30, 10, { tint:[0xffd23f, 0xff6b5e, 0xffffff], speed:{min:60,max:160} });
+    this.tweens.add({ targets:this.van, angle:{ from:-8, to:8 }, duration:70, yoyo:true, repeat:3, onComplete:()=>this.van.setAngle(0) });
+    if (this.lives <= 0) this.gameOver(false);
+  }
+  gameOver(won){
+    this.state = won ? 'WIN' : 'LOSE'; this.overT = 0;
+    this.skyLit(false);
+    if (this.score > hi){ hi = this.score; this.newBest = true; }
+    saveHi();
+    Engine.stop();
+    if (won){ sfx(this, 'win', 0.7); flash(this, 255, 255, 200, 300); burst(this, 'spark', this.L.W/2, this.L.H/2 - 40, RM ? 10 : 24, { tint:[0xffd93f, 0x7effa0, 0x7ecbff, 0xff8c2e], speed:{min:120,max:320}, gravityY:180, scale:{start:1.6,end:0}, lifespan:1200 }); }
+    else { hitStop(this, 120); sfx(this, 'lose', 0.7); if (!RM) this.cameras.main.shake(400, 0.02); }
+  }
+  showOver(won){
+    this.overShown = true;
+    const L = this.L, O = L.over;
+    const c = this.add.container(L.W/2, O.y + 30).setDepth(400).setAlpha(0);
+    c.add(panel(this, 0, 0, O.w, O.h));
+    c.add(panel(this, 0, 0, O.w-12, O.h-12, won ? 'ui-green' : 'ui-red'));
+    c.add(tx(this, 0, -O.h/2 + 44, won ? 'STORM CHASED!' : 'BLOWN AWAY!', L.deck ? 30 : 32, '#ffffff').setLetterSpacing(2));
+    c.add(tx(this, 0, -O.h/2 + 80, won ? 'THE SKY CLEARS - YOU MADE IT HOME' : 'THE TWISTER GOT THE VAN', 12, '#fff3b0').setShadow(0,0,'#000000',0,false,false));
+    c.add(tx(this, 0, -6, 'DATA  ' + this.score, 26, '#ffd93d'));
+    c.add(tx(this, 0, 26, (this.newBest ? 'NEW BEST!  ' : 'BEST  ') + hi, 14, '#7effa0').setShadow(0,0,'#000000',0,false,false));
+    const p = tx(this, 0, O.h/2 - 34, padMode() ? 'PRESS A TO PLAY AGAIN' : 'PRESS A TO PLAY AGAIN', 16, '#ffffff');
+    c.add(p);
+    this.tweens.add({ targets:c, y:O.y, alpha:1, duration:320, ease:'Back.easeOut' });
+    this.tweens.add({ targets:p, alpha:0.2, duration:500, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
+  }
+
+  // ---------- loop ----------
+  update(time, dtMs){
+    const L = this.L, dtMs2 = Math.min(dtMs, 50), dt = dtMs2 / 1000;
+    if (this.halted) return;
+    const pg = this.progress();
+    if (this.state === 'PLAY') this.updatePlay(time, dt, pg);
+    else {
+      this.overT += dt;
+      if (this.overT > 0.9 && !this.overShown) this.showOver(this.state === 'WIN');
+      scrollWorld(this, L, 40 * dt, dt);
+      this.tornadoes.forEach(t=>{ t.tt += dt; drawTornado(t.g, t.x, t.y, t.r * this.tScale(t), time / 1000 + t.ph); });
+    }
+    spinDish(this.van, time / 1000, this.boostT > 0 ? 7 : 3);
+    this.van.light.setAlpha(Math.floor(time / 350) % 2 ? 1 : 0.2);
+    this.syncRadar(time);
+  }
+  updatePlay(time, dt, pg){
+    const L = this.L;
+    this.elapsed += dt; this.timeLeft = Math.max(0, CHASE_TIME - this.elapsed);
+    if (this.invulnT > 0) this.invulnT -= dt;
+    if (this.probeCool > 0) this.probeCool -= dt;
+    if (this.boostT > 0) this.boostT -= dt;
+    if (this.boostCool > 0) this.boostCool -= dt;
+    if (this.warnT > 0){ this.warnT -= dt; if (this.warnT <= 0) this.warnPanel.setVisible(false); }
+    const boost = this.boostT > 0;
+    const scrollSpd = (240 + pg * 160) * L.spd * (boost ? 1.5 : 1);
+    this.scrollSpd = scrollSpd;
+    scrollWorld(this, L, scrollSpd * dt, dt);
+    Engine.set(1 + pg, boost);
+
+    // ---- van ----
+    const m = this.moveInput();
+    let vx = m.x, vy = m.y;
+    if (vx && vy){ vx *= 0.72; vy *= 0.72; }
+    const sp = 320 * (boost ? 2.1 : 1);
+    this.vanX = clamp(this.vanX + vx * sp * dt, L.vanMin, L.vanMax);
+    this.vanY = clamp(this.vanY + vy * sp * 0.7 * L.spd * (boost ? 1.4 : 1), L.vanMinY, L.vanMaxY);
+    this.tilt = lerp(this.tilt, vx * 6, 0.2);
+    this.van.setPosition(this.vanX, this.vanY).setAngle(this.tilt);
+    this.van.setAlpha(this.invulnT > 0 && Math.floor(time / 80) % 2 === 0 ? 0.35 : 1);
+    if (boost && Math.random() < 0.6) burst(this, 'rain', this.vanX + rnd(-30, 30), this.vanY + 10, 1, { tint:0xffffff, speedY:{min:200,max:320}, speedX:{min:-30,max:30}, scale:{start:1.5,end:0}, lifespan:300 });
+
+    // ---- spawners ----
+    this.tokT -= dt;
+    if (this.tokT <= 0){ this.spawnToken(); this.tokT = rnd(1.2, 1.9); }
+    this.hazT -= dt;
+    if (this.hazT <= 0){
+      this.hazT = lerp(1.6, 0.6, pg) * rnd(0.75, 1.25);
+      if (Math.random() < 0.42) this.spawnHail();
+      else {
+        const roll = Math.random(), tier = roll < 0.55 ? 0 : (roll < 0.85 ? 1 : 2);
+        this.pending.push({ x:rnd(L.roadX0 + 30, L.roadX0 + L.roadW - 30), at:this.elapsed + 1.6, tier });
+      }
+    }
+    this.warns.forEach(wn=>{
+      if (!wn.done && this.elapsed >= wn.t){
+        wn.done = true; this.warnT = 2.4; this.warnPanel.setVisible(true);
+        sfx(this, 'warn', 0.7);
+        this.tweens.add({ targets:this.warnPanel, scale:{ from:0.6, to:1 }, duration:260, ease:'Back.easeOut' });
+        this.pending.push({ x:rnd(L.roadX0 + L.roadW*0.25, L.roadX0 + L.roadW*0.75), at:this.elapsed + 2.0, tier:2 });
+        this.pending.push({ x:rnd(L.roadX0 + 30, L.roadX0 + L.roadW - 30), at:this.elapsed + 2.7, tier:0 });
+        this.pending.push({ x:rnd(L.roadX0 + 30, L.roadX0 + L.roadW - 30), at:this.elapsed + 3.4, tier:0 });
+      }
+    });
+    for (let i=this.pending.length-1; i>=0; i--){ if (this.elapsed >= this.pending[i].at){ const p = this.pending.splice(i, 1)[0]; this.spawnTornado(p.x, p.tier); } }
+
+    // ---- lightning: a bolt every 6-10 s — a brief white camera flash, the storm wall lit, thunder ----
+    this.boltTimer -= dt;
+    if (this.boltTimer <= 0){
+      this.boltTimer = rnd(6, 10);
+      this.boltT = 0.16; this.boltX = rnd(30, L.W - 30);
+      flash(this, 255, 255, 255, 110);
+      this.skyLit(true);
+      sfx(this, 'thunder', 0.8, 0.45);
+      if (this.bolt) this.bolt.destroy();
+      const g = this.add.graphics().setDepth(80); let bx = this.boltX;
+      g.lineStyle(3, 0xeaf2ff, 1); g.beginPath(); g.moveTo(bx, 0);
+      for (let s=0; s<6; s++){ bx += rnd(-24, 24); g.lineTo(bx, (s+1) * 26); }
+      g.strokePath();
+      this.bolt = g;
+    }
+    if (this.boltT > 0){ this.boltT -= dt; if (this.boltT <= 0 && this.bolt){ this.bolt.destroy(); this.bolt = null; this.skyLit(false); } }
+
+    // ---- rain follows the storm ----
+    this.rain.frequency = lerp(24, 7, pg) / L.spd;   // rain across the playfield from the first second, thickening as the storm builds
+
+    // ---- tornadoes: touch down on the horizon, advance, grow; the nearer, the harder the ground shakes ----
+    let nearest = 9999;
+    for (let i=this.tornadoes.length-1; i>=0; i--){
+      const t = this.tornadoes[i];
+      t.tt = (t.tt || 0) + dt;
+      let scl = this.tScale(t);
+      if (t.td > 0){
+        t.td -= dt;
+        const k = clamp(1 - t.td / 0.45, 0, 1), e = k * k * (3 - 2 * k);   // the funnel forms: grows and fades in standing on the line
+        scl *= 0.2 + 0.8 * e; t.g.setAlpha(e);
+        if (t.td <= 0){ t.g.setAlpha(1); burst(this, 'spark', t.x, t.y, 8, { tint:[0xcfc4ba, 0x8f847a], speed:{min:30,max:90}, scale:{start:1,end:0}, lifespan:400 }); }
+      } else {
+        t.y += t.sp * (boost ? 1.5 : 1) * dt;
+      }
+      t.x = t.bx + Math.sin(t.tt * 2 + t.ph) * 26 * scl;
+      drawTornado(t.g, t.x, t.y, t.r * scl, time / 1000 + t.ph);
+      if (t.y > L.despawnY){ t.g.destroy(); this.tornadoes.splice(i, 1); continue; }
+      const dx = this.vanX - t.x, dy = this.vanY - (t.y - t.r * scl * 0.5), rr = t.r * scl * 0.62 + 22;
+      const d = Math.hypot(dx, dy);
+      if (d < nearest) nearest = d;
+      if (this.invulnT <= 0 && dx*dx + dy*dy < rr*rr) this.hurt();
+    }
+    // a twister within 120 px: the ground really shakes; farther out (to 260) only a tremble (and the red frame creeps in)
+    const prox = clamp(1 - nearest / 260, 0, 1);
+    if (nearest <= 120){ this.shakeT -= dt; if (this.shakeT <= 0){ this.shakeT = 0.12; if (!RM) this.cameras.main.shake(130, 0.012 + 0.008 * (1 - nearest / 120)); } }
+    else if (prox > 0.2){ this.shakeT -= dt; if (this.shakeT <= 0){ this.shakeT = 0.1; if (!RM) this.cameras.main.shake(110, 0.002 + 0.008 * prox); } }
+    this.vig.clear();
+    if (prox > 0.15){ this.vig.fillStyle(0xff3020, 0.35 * prox * (0.7 + 0.3 * Math.sin(time / 60))); const Wd = L.W, Hd = L.H; this.vig.fillRect(0,0,Wd,6); this.vig.fillRect(0,Hd-6,Wd,6); this.vig.fillRect(0,0,6,Hd); this.vig.fillRect(Wd-6,0,6,Hd); }
+
+    // ---- hail ----
+    for (let i=this.hails.length-1; i>=0; i--){
+      const h = this.hails[i];
+      h.y += h.sp * (boost ? 1.5 : 1) * dt; h.x += h.dr * dt;
+      h.img.setPosition(h.x, h.y).setAngle(time / 10);
+      if (h.y > L.despawnY){ h.img.destroy(); this.hails.splice(i, 1); continue; }
+      const hx = this.vanX - h.x, hy = this.vanY - 20 - h.y;
+      if (this.invulnT <= 0 && hx*hx + hy*hy < 30*30){ h.img.destroy(); this.hails.splice(i, 1); this.hurt(); }
+    }
+
+    // ---- tokens ----
+    for (let i=this.tokens.length-1; i>=0; i--){
+      const k = this.tokens[i];
+      k.y += 130 * L.spd * (boost ? 1.5 : 1) * dt;
+      k.x += Math.sin(this.elapsed * 3 + k.ph) * 22 * dt;
+      k.img.setPosition(k.x, k.y).setAngle(k.balloon ? Math.sin(this.elapsed * 2 + k.ph) * 8 : time / 12);
+      if (k.balloon) k.img.y += Math.sin(this.elapsed * 4 + k.ph) * 3;
+      if (k.y > L.tokenStopY){ k.img.destroy(); this.tokens.splice(i, 1); continue; }
+      const kdx = this.vanX - k.x, kdy = this.vanY - 24 - k.y;
+      if (kdx*kdx + kdy*kdy < 38*38){
+        k.img.destroy(); this.tokens.splice(i, 1);
+        if (k.balloon){ this.addScore(25, k.x, k.y - 14, '+25', '#7ee7ff'); sfx(this, 'balloon', 0.6); } else { this.addScore(10, k.x, k.y - 14, '+10', '#ffd23f'); sfx(this, 'pickup', 0.6); }
+        burst(this, 'spark', k.x, k.y, 6, { tint:k.balloon ? [0x7ee7ff, 0xffffff] : [0xffd23f, 0xfff3b0], speed:{min:40,max:120} });
+      }
+    }
+
+    // ---- probes: fall out the back, bounce, land; the road carries them away; a lit one glows ----
+    for (let i=this.probes.length-1; i>=0; i--){
+      const p = this.probes[i];
+      p.life += dt;
+      p.y += scrollSpd * dt; p.floor += scrollSpd * dt;
+      if (!p.landed){
+        p.vy += 900 * dt; p.y += p.vy * dt; p.angle += 540 * dt;
+        if (p.y >= p.floor){
+          if (p.bounces++ < 1){ p.y = p.floor; p.vy = -80; }
+          else { p.landed = true; p.y = p.floor; p.setAngle(0); sfx(this, 'drop', 0.5); burst(this, 'spark', p.x, p.y + 6, 6, { tint:0xcfc4ba, speed:{min:20,max:70}, speedY:{min:-40,max:20}, scale:{start:0.8,end:0}, lifespan:350 }); }
+        }
+      }
+      if (p.landed && !p.lit) this.probeRead(p);
+      if (p.lit && p.glow) p.glow.setPosition(p.x, p.y).setAlpha(0.55 + 0.45 * Math.sin(time / 70));
+      if (p.y > L.despawnY){ if (p.glow) p.glow.destroy(); p.destroy(); this.probes.splice(i, 1); }
+    }
+
+    // ---- deck cooldown veils ----
+    if (this.A){
+      // the veil's height in px is a fraction of the button; the sheet is 4 px tall, so scale = px / 4 (bottom-anchored)
+      const fa = Math.max(0, this.probeCool / 1.1), fb = Math.max(0, this.boostCool / 5);
+      this.A.veil.scaleY = fa * Math.round(48*this.L.A.scale) / 4; this.A.veil.visible = fa > 0.02;
+      this.B.veil.scaleY = fb * Math.round(48*this.L.B.scale) / 4; this.B.veil.visible = fb > 0.02;
+    }
+
+    // ---- the clock ----
+    this.refreshHUD();
+    if (this.timeLeft <= 0 && this.state === 'PLAY'){
+      this.score += 100;
+      pop(this, this.vanX, this.vanY - 90, 'SAFE! +100', '#7effa0', 22);
+      this.gameOver(true);
+    }
+  }
+}
+
+// ===================== BOOT =====================
+if (!window.Phaser){
+  document.getElementById('game').innerHTML = '<div id="fatal">Storm Chaser needs the Phaser engine file in assets/.<br>Check the folder and reload.</div>';
+} else {
+  window.__errors = [];
+  window.addEventListener('error', (e)=>{ try { window.__errors.push(String(e.message || e)); } catch (_){} });
+  window.game = new Phaser.Game({
+    type: Phaser.AUTO, parent: 'game', width: W, height: H, backgroundColor: '#141c2e',
+    pixelArt: true, roundPixels: true,
+    scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+    scene: [Preload, Title, Play]
+  });
+  if (window.GamepadKit){
+    window.PAD = GamepadKit.create({ container: document.getElementById('game'),
+      onConnect(){ setLandscape(true); }, onDisconnect(){ setLandscape(false); } });
+  }
+  const refit = ()=>{ try { window.game.scale.refresh(); } catch (e) {} };
+  document.addEventListener('fullscreenchange', refit);
+  window.addEventListener('orientationchange', ()=>setTimeout(refit, 150));
+}
+
+// ===================== test hooks =====================
+window.GAME = {
+  snap(){
+    const p = window.game && window.game.scene.getScene('Play');
+    if (!p || !p.scene.isActive()) return { scene: window.game ? window.game.scene.getScenes(true).map(s=>s.sys.settings.key) : [], errors: (window.__errors||[]).length };
+    return { scene:'Play', state:p.state, score:p.score, lives:p.lives, timeLeft:+p.timeLeft.toFixed(1), elapsed:+p.elapsed.toFixed(1),
+      vanX:Math.round(p.vanX), vanY:Math.round(p.vanY), tornadoes:p.tornadoes.map(t=>({ x:Math.round(t.x), y:Math.round(t.y), r:t.r, tier:t.tier })),
+      pending:p.pending.length, hails:p.hails.length, tokens:p.tokens.length, probes:p.probes.length, lit:p.probes.filter(q=>q.lit).length, mph:Math.round((p.scrollSpd||0)*45/240),
+      probeCool:+p.probeCool.toFixed(2), boostT:+p.boostT.toFixed(2),
+      veils:(p.A ? [p.A.veil.scaleY, p.A.veil.y, p.A.veil.visible, p.B.veil.scaleY, p.B.veil.y, p.B.veil.visible] : null),
+      mode:(window.PAD && window.PAD.mode) || 'touch', W:window.game.scale.gameSize.width, H:window.game.scale.gameSize.height, padMode:padMode(),
+      loopFps:Math.round(window.game.loop.actualFps), errors:(window.__errors||[]).length, errMsgs:(window.__errors||[]).slice(0,3) };
+  },
+  _hurt(){ const p = window.game.scene.getScene('Play'); p.invulnT = 0; p.hurt(); },
+  _skip(){ const p = window.game.scene.getScene('Play'); p.elapsed = CHASE_TIME - 1.2; },
+  _tapA(){ const p = window.game.scene.getScene('Play'); if (p && p.scene.isActive()) p.pressA(); else window.game.scene.getScene('Title').startRun(); },
+  _tapB(){ const p = window.game.scene.getScene('Play'); if (p && p.scene.isActive()) p.pressB(); },
+  _spawn(tier){ const p = window.game.scene.getScene('Play'); p.spawnTornado(p.vanX + 40, tier == null ? 1 : tier); }
+};
+</script>
+</body>
+</html>

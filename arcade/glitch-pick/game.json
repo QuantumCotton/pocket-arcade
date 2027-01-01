@@ -1,0 +1,9 @@
+{
+  "slug": "glitch-pick",
+  "title": "Glitch Pick",
+  "maker": "Glitch",
+  "category": "custom",
+  "description": "One of the little sprites is broken — spot the glitch and pick it before the timer runs out!",
+  "orientation": "portrait",
+  "icon": "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='10' fill='%230a0a1e'/><g fill='%233dff7a'><rect x='8' y='8' width='12' height='12'/><rect x='26' y='8' width='12' height='12'/><rect x='44' y='8' width='12' height='12'/><rect x='8' y='26' width='12' height='12'/><rect x='44' y='26' width='12' height='12'/><rect x='8' y='44' width='12' height='12'/><rect x='26' y='44' width='12' height='12'/><rect x='44' y='44' width='12' height='12'/></g><rect x='24' y='26' width='12' height='12' fill='%23ff2a4a' opacity='.6'/><rect x='28' y='26' width='12' height='12' fill='%232ad8ff' opacity='.6'/><rect x='26' y='26' width='12' height='12' fill='%23ff4bff'/><path d='M22 30V22H30M34 22H42V30M42 34V42H34M30 42H22V34' fill='none' stroke='%23ffe24a' stroke-width='3'/></svg>"
+}

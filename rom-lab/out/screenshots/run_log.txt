@@ -1,0 +1,34 @@
+core running: emu_frames=138 visibility=visible
+SNES WRAM located inside the running emulator: true
+01_title.png md5=29ff6987 800x780 | emu=256 frame=246 state=0 piece=0 rot=0 x=0 y=0 next=0 score=0 lines=0 level=0 grav=0 flash=0 nclear=0 pad=0x0
+02_play_start.png md5=29ff6987 800x780 | emu=356 frame=338 state=1 piece=6 rot=0 x=3 y=1 next=3 score=0 lines=0 level=1 grav=48 flash=0 nclear=0 pad=0x0
+03_after_left.png md5=2f31935e 800x780 | emu=426 frame=405 state=1 piece=6 rot=0 x=2 y=3 next=3 score=0 lines=0 level=1 grav=48 flash=0 nclear=0 pad=0x0
+04_after_right_x2.png md5=3c720ac7 800x780 | emu=509 frame=485 state=1 piece=6 rot=0 x=4 y=4 next=3 score=0 lines=0 level=1 grav=48 flash=0 nclear=0 pad=0x0
+05_after_rotate_A.png md5=0799acd0 800x780 | emu=584 frame=558 state=1 piece=6 rot=1 x=4 y=6 next=3 score=0 lines=0 level=1 grav=48 flash=0 nclear=0 pad=0x0
+06_after_softdrop_down.png md5=0799acd0 800x780 | emu=691 frame=662 state=1 piece=3 rot=0 x=3 y=1 next=5 score=9 lines=0 level=1 grav=48 flash=0 nclear=0 pad=0x0
+07_after_harddrop_B.png md5=3bf59609 800x780 | emu=766 frame=733 state=1 piece=5 rot=0 x=3 y=1 next=0 score=35 lines=0 level=1 grav=48 flash=0 nclear=0 pad=0x0
+07b_pause.png md5=22f19b9f 800x780 | emu=866 frame=833 state=3 piece=5 rot=0 x=3 y=1 next=0 score=35 lines=0 level=1 grav=48 flash=0 nclear=0 pad=0x0
+pause -> state=3
+07c_pause_blink.png md5=22f19b9f 800x780 | emu=964 frame=931 state=3 piece=5 rot=0 x=3 y=1 next=0 score=35 lines=0 level=1 grav=48 flash=0 nclear=0 pad=0x0
+07d_unpaused.png md5=eaec7bb2 800x780 | emu=1063 frame=1024 state=1 piece=5 rot=0 x=3 y=3 next=0 score=35 lines=0 level=1 grav=48 flash=0 nclear=0 pad=0x0
+resume -> state=1
+bot placed piece 0 -> rot 0 x 0 (predicted clears 0)
+bot placed piece 2 -> rot 1 x 5 (predicted clears 0)
+bot placed piece 1 -> rot 1 x -1 (predicted clears 0)
+bot placed piece 0 -> rot 0 x 7 (predicted clears 0)
+bot placed piece 2 -> rot 1 x 4 (predicted clears 0)
+bot placed piece 1 -> rot 0 x 1 (predicted clears 0)
+bot placed piece 1 -> rot 0 x 7 (predicted clears 1)
+08_line_clear_flash.png md5=d4dcf57b 800x780 | emu=1947 frame=1846 state=1 piece=6 rot=0 x=3 y=0 next=3 score=313 lines=1 level=1 grav=48 flash=0 nclear=1 pad=0x0
+08b_after_line_clear.png md5=44988d71 800x780 | emu=2003 frame=1901 state=1 piece=6 rot=0 x=3 y=1 next=3 score=313 lines=1 level=1 grav=48 flash=0 nclear=1 pad=0x0
+line clear demonstrated: true | emu=2003 frame=1901 state=1 piece=6 rot=0 x=3 y=1 next=3 score=313 lines=1 level=1 grav=48 flash=0 nclear=1 pad=0x0
+09_soak_20s.png md5=94e559ed 800x780 | emu=3260 frame=3150 state=1 piece=4 rot=0 x=3 y=1 next=5 score=313 lines=1 level=1 grav=48 flash=0 nclear=0 pad=0x0
+09_soak_40s.png md5=94e559ed 800x780 | emu=4516 frame=4400 state=1 piece=2 rot=0 x=3 y=2 next=3 score=313 lines=1 level=1 grav=48 flash=0 nclear=0 pad=0x0
+09_soak_60s.png md5=94e559ed 800x780 | emu=5772 frame=5645 state=4 piece=0 rot=0 x=3 y=0 next=4 score=313 lines=1 level=1 grav=48 flash=0 nclear=0 pad=0x0
+60 s soak: emu_frames 2003 -> 5772
+game over reached after 0 hard drops | emu=5772 frame=5645 state=4 piece=0 rot=0 x=3 y=0 next=4 score=313 lines=1 level=1 grav=48 flash=0 nclear=0 pad=0x0
+12_gameover.png md5=34c03020 800x780 | emu=5829 frame=5702 state=4 piece=0 rot=0 x=3 y=0 next=4 score=313 lines=1 level=1 grav=48 flash=0 nclear=0 pad=0x0
+12b_gameover_blink.png md5=94e559ed 800x780 | emu=5963 frame=5836 state=4 piece=0 rot=0 x=3 y=0 next=4 score=313 lines=1 level=1 grav=48 flash=0 nclear=0 pad=0x0
+restart: state=1 score=0 lines=0 level=1
+13_restarted.png md5=34c03020 800x780 | emu=6081 frame=5945 state=1 piece=4 rot=0 x=3 y=2 next=3 score=0 lines=0 level=1 grav=48 flash=0 nclear=0 pad=0x0
+board after restart (18 rows):[[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0]]

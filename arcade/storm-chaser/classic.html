@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Storm Chaser</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #0b1626; overflow: hidden; position: fixed;
+    touch-action: none; -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent; overscroll-behavior: none;
+  }
+  #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #pad { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+  .btn {
+    position: absolute; pointer-events: auto; touch-action: none;
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-weight: 900; font-family: "Segoe UI", system-ui, sans-serif;
+    border-radius: 14px; background: #22314b; border: 3px solid #3d5480;
+    box-shadow: 0 4px 0 rgba(0,0,0,.45);
+  }
+  .btn.on { background: #3d5c8f; transform: translateY(2px); box-shadow: 0 2px 0 rgba(0,0,0,.45); }
+  .dp { width: 62px; height: 62px; font-size: 26px; }
+  #bUp    { left: 74px;  bottom: 142px; }
+  #bDown  { left: 74px;  bottom: 16px;  }
+  #bLeft  { left: 12px;  bottom: 79px;  }
+  #bRight { left: 136px; bottom: 79px;  }
+  .ab { border-radius: 50%; font-size: 30px; }
+  #bA { width: 78px; height: 78px; right: 14px; bottom: 68px; background: #14663a; border-color: #2ea35a; }
+  #bA.on { background: #1e8a4c; }
+  #bB { width: 64px; height: 64px; right: 104px; bottom: 16px; background: #1e5aa8; border-color: #2f7ad0; }
+  #bB.on { background: #2f7ad0; }
+  .cool { position: absolute; left: 0; bottom: 0; width: 100%; height: 0%;
+    background: rgba(0,0,0,.55); border-radius: 0 0 12px 12px; pointer-events: none; }
+  #bA .cool { border-radius: 0 0 50% 50%; }
+  .cnt { position: absolute; top: -6px; right: -4px; background: #ffd23f; color: #14243c;
+    font-size: 15px; font-weight: 900; border-radius: 10px; padding: 1px 7px;
+    border: 2px solid #14243c; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="pad">
+  <div class="btn dp" id="bUp">&#9650;</div>
+  <div class="btn dp" id="bLeft">&#9664;</div>
+  <div class="btn dp" id="bRight">&#9654;</div>
+  <div class="btn dp" id="bDown">&#9660;</div>
+  <div class="btn ab" id="bA">A<div class="cool" id="coolA"></div></div>
+  <div class="btn ab" id="bB">B<span class="cnt" id="cntB">3</span></div>
+</div>
+<script>
+(function () {
+"use strict";
+
+// ============================ helpers ============================
+var TAU = Math.PI * 2;
+function rand(a, b) { return a + Math.random() * (b - a); }
+function irand(a, b) { return Math.floor(rand(a, b + 1)); }
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+var cv = document.getElementById("cv");
+var ctx = cv.getContext("2d");
+var W = 390, H = 780, DPR = 1;
+
+window.__errors = [];
+function noteErr(e) { try { window.__errors.push(String(e && e.message || e)); } catch (_) {} }
+window.addEventListener("error", function (ev) { noteErr(ev.error || ev.message); });
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener("resize", resize);
+resize();
+
+// ============================ audio ============================
+var AC = null, master = null;
+function unlockAudio() {
+  if (AC) { try { AC.resume(); } catch (_) {} return; }
+  try {
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    AC = new Ctx();
+    master = AC.createGain(); master.gain.value = 0.16; master.connect(AC.destination);
+  } catch (e) { AC = null; }
+}
+document.addEventListener("pointerdown", unlockAudio, { once: false });
+document.addEventListener("touchstart", unlockAudio, { once: false, passive: true });
+
+function beep(f0, f1, dur, type, vol, when) {
+  if (!AC) return;
+  try {
+    var t = AC.currentTime + (when || 0);
+    var o = AC.createOscillator(), g = AC.createGain();
+    o.type = type || "square";
+    o.frequency.setValueAtTime(f0, t);
+    if (f1 && f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
+    g.gain.setValueAtTime(vol || 0.5, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g); g.connect(master);
+    o.start(t); o.stop(t + dur + 0.02);
+  } catch (e) {}
+}
+var SFX = {
+  pickup:  function () { beep(880, 1400, 0.09, "square", 0.5); },
+  balloon: function () { beep(700, 1050, 0.08, "square", 0.5); beep(1050, 1400, 0.1, "square", 0.5, 0.09); },
+  probe:   function () { beep(220, 640, 0.18, "triangle", 0.6); },
+  data:    function () { beep(660, 660, 0.09, "square", 0.5); beep(880, 880, 0.09, "square", 0.5, 0.1); beep(1320, 1320, 0.16, "square", 0.5, 0.2); },
+  poof:    function () { beep(300, 90, 0.14, "triangle", 0.4); },
+  hit:     function () { beep(140, 55, 0.28, "sawtooth", 0.7); },
+  shield:  function () { beep(520, 780, 0.12, "triangle", 0.5); },
+  empty:   function () { beep(180, 120, 0.1, "square", 0.35); },
+  warn:    function () { for (var i = 0; i < 4; i++) beep(i % 2 ? 460 : 640, i % 2 ? 460 : 640, 0.16, "square", 0.5, i * 0.22); },
+  thunder: function () { beep(70, 38, 0.5, "triangle", 0.55); },
+  win:     function () { [523, 659, 784, 1046].forEach(function (f, i) { beep(f, f, 0.16, "square", 0.5, i * 0.14); }); },
+  lose:    function () { [400, 330, 260, 180].forEach(function (f, i) { beep(f, f * 0.9, 0.2, "sawtooth", 0.5, i * 0.18); }); }
+};
+
+// ============================ input ============================
+var input = { l: false, r: false, u: false, d: false, a: false, b: false };
+var touchFlags = { l: false, r: false, u: false, d: false, a: false, b: false };
+var latch = {}; // one-frame latch so fast taps between rAF ticks are never lost
+var prevA = false, prevB = false;
+
+var keys = {};
+window.addEventListener("keydown", function (e) {
+  keys[e.key] = true;
+  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "].indexOf(e.key) >= 0) e.preventDefault();
+});
+window.addEventListener("keyup", function (e) { keys[e.key] = false; });
+
+(function () {
+  var map = { bUp: "u", bDown: "d", bLeft: "l", bRight: "r", bA: "a", bB: "b" };
+  Object.keys(map).forEach(function (id) {
+    var el = document.getElementById(id);
+    var f = map[id];
+    function dn(e) { e.preventDefault(); touchFlags[f] = true; latch[f] = true; el.classList.add("on"); unlockAudio(); }
+    function up(e) { if (e && e.cancelable) e.preventDefault(); touchFlags[f] = false; el.classList.remove("on"); }
+    el.addEventListener("touchstart", dn, { passive: false });
+    el.addEventListener("touchend", up, { passive: false });
+    el.addEventListener("touchcancel", up, { passive: false });
+    el.addEventListener("mousedown", function (e) { dn(e); el.dataset.md = "1"; });
+    window.addEventListener("mouseup", function () { if (el.dataset.md === "1") { el.dataset.md = "0"; up(null); } });
+  });
+})();
+
+function pollInput() {
+  // touch/mouse flags first, then keyboard merges in (multi-touch: hold a direction, tap A)
+  input.l = !!(keys.ArrowLeft || keys.a) || touchFlags.l || !!latch.l;
+  input.r = !!(keys.ArrowRight || keys.d) || touchFlags.r || !!latch.r;
+  input.u = !!(keys.ArrowUp || keys.w) || touchFlags.u || !!latch.u;
+  input.d = !!(keys.ArrowDown || keys.s) || touchFlags.d || !!latch.d;
+  input.a = !!(keys.z || keys.Z || keys[" "]) || touchFlags.a || !!latch.a;
+  input.b = !!(keys.x || keys.X) || touchFlags.b || !!latch.b;
+}
+
+// tap on canvas = A on menu screens (kids: tap anywhere to start)
+cv.addEventListener("touchstart", function (e) { e.preventDefault(); tapAnywhere(); }, { passive: false });
+cv.addEventListener("mousedown", function () { tapAnywhere(); });
+function tapAnywhere() {
+  if (game.state !== "PLAY") { tapFlag = true; }
+}
+var tapFlag = false;
+
+// ============================ game state ============================
+var CHASE_TIME = 75;
+var game = {
+  state: "TITLE",      // TITLE | PLAY | WIN | LOSE
+  score: 0, hearts: 3, shields: 3,
+  timeLeft: CHASE_TIME, elapsed: 0,
+  hi: 0, shake: 0, flash: 0, boltT: 0, boltX: 0,
+  goT: 0, warnT: 0, winT: 0,
+  probeCool: 0, shieldT: 0, invulnT: 0,
+  scroll: 0, fps: 60
+};
+try { game.hi = parseInt(localStorage.getItem("stormchaser.hi") || "0", 10) || 0; } catch (e) {}
+
+var van = { x: 200, y: 600, tilt: 0 };
+var tornadoes = [], hails = [], tokens = [], probes = [], floaters = [], parts = [], rain = [];
+var pending = [];   // radar-forecast tornado spawns {x, at, tier}
+var warns = [{ t: 22, done: false }, { t: 50, done: false }];
+var tokT = 0, hazT = 1.2, boltTimer = rand(4, 8);
+
+for (var i = 0; i < 44; i++) rain.push({ x: Math.random(), y: Math.random(), s: rand(0.7, 1.3) });
+
+function reset() {
+  game.score = 0; game.hearts = 3; game.shields = 3;
+  game.timeLeft = CHASE_TIME; game.elapsed = 0;
+  game.shake = 0; game.flash = 0; game.goT = 1.0; game.warnT = 0;
+  game.probeCool = 0; game.shieldT = 0; game.invulnT = 0; game.newBest = false;
+  tornadoes = []; hails = []; tokens = []; probes = []; floaters = []; parts = [];
+  pending = [];
+  warns = [{ t: 22, done: false }, { t: 50, done: false }];
+  tokT = 0.5; hazT = 1.4; boltTimer = rand(3, 6);
+  van.x = W / 2; van.y = Math.max(H * 0.60, H - 250); van.tilt = 0;
+  game.state = "PLAY";
+}
+
+// ============================ spawning ============================
+function progress() { return clamp(game.elapsed / CHASE_TIME, 0, 1); }
+
+function spawnTornado(x, tier) {
+  tornadoes.push({
+    bx: clamp(x, 40, W - 40), x: x, y: 86,
+    tier: tier, r: [24, 34, 46][tier],
+    sp: 95 + tier * 16 + progress() * 55,
+    ph: rand(0, TAU), t: 0
+  });
+}
+function spawnHail() {
+  hails.push({ x: rand(16, W - 16), y: 88, sp: 230 + progress() * 90, dr: rand(-30, 30) });
+}
+function spawnToken() {
+  var balloon = Math.random() < 0.22;
+  tokens.push({ x: rand(28, W - 28), y: 88, balloon: balloon, ph: rand(0, TAU) });
+}
+function queueSpawn(x, delay, tier) { pending.push({ x: clamp(x, 40, W - 40), at: game.elapsed + delay, tier: tier }); }
+
+// ============================ update ============================
+function hurt() {
+  if (game.invulnT > 0) return;
+  if (game.shieldT > 0) {
+    SFX.shield();
+    floaters.push({ x: van.x, y: van.y - 50, txt: "BLOCKED!", c: "#7ecbff", t: 0.9 });
+    game.shieldT = 0;
+    return;
+  }
+  game.hearts--; game.invulnT = 1.6; game.shake = 0.4; SFX.hit();
+  floaters.push({ x: van.x, y: van.y - 50, txt: "OUCH!", c: "#ff6b5e", t: 1.0 });
+  for (var i = 0; i < 10; i++) parts.push({ x: van.x, y: van.y, vx: rand(-90, 90), vy: rand(-140, -20), t: rand(0.3, 0.6), c: "#ffd23f" });
+  if (game.hearts <= 0) {
+    game.state = "LOSE"; game.winT = 0; SFX.lose();
+    saveHi();
+  }
+}
+function saveHi() {
+  if (game.score > game.hi) { game.hi = game.score; game.newBest = true; try { localStorage.setItem("stormchaser.hi", String(game.hi)); } catch (e) {} }
+}
+
+function addScore(n, x, y, txt, c) {
+  game.score += n;
+  floaters.push({ x: x, y: y, txt: txt || ("+" + n), c: c || "#ffd23f", t: 0.9 });
+}
+
+function update(dt) {
+  var pg = progress();
+  game.elapsed += dt; game.timeLeft = Math.max(0, CHASE_TIME - game.elapsed);
+  if (game.goT > 0) game.goT -= dt;
+  if (game.probeCool > 0) game.probeCool -= dt;
+  if (game.shieldT > 0) game.shieldT -= dt;
+  if (game.invulnT > 0) game.invulnT -= dt;
+  if (game.warnT > 0) game.warnT -= dt;
+  game.scroll += dt * (240 + pg * 160);
+  game.fps = lerp(game.fps, 1 / Math.max(dt, 0.001), 0.05);
+
+  // ---- van movement ----
+  var sp = 320;
+  var vx = (input.r ? 1 : 0) - (input.l ? 1 : 0);
+  var vy = (input.d ? 1 : 0) - (input.u ? 1 : 0);
+  if (vx && vy) { vx *= 0.72; vy *= 0.72; }
+  van.x = clamp(van.x + vx * sp * dt, 34, W - 34);
+  var yTop = H * 0.48, yBot = H - 262;
+  if (yBot < yTop + 20) yBot = yTop + 20;
+  van.y = clamp(van.y + vy * sp * 0.7 * dt, yTop, yBot);
+  van.tilt = lerp(van.tilt, vx * 0.14, 0.2);
+
+  // ---- buttons (edge) ----
+  if (input.a && !prevA) pressA();
+  if (input.b && !prevB) pressB();
+  prevA = input.a; prevB = input.b;
+  if (tapFlag) { tapFlag = false; }
+
+  // ---- spawner: tokens ----
+  tokT -= dt;
+  if (tokT <= 0) { spawnToken(); tokT = rand(1.2, 1.9); }
+
+  // ---- spawner: hazards ----
+  hazT -= dt;
+  if (hazT <= 0) {
+    hazT = lerp(1.6, 0.6, pg) * rand(0.75, 1.25);
+    if (Math.random() < 0.42) spawnHail();
+    else {
+      var roll = Math.random();
+      var tier = roll < 0.55 ? 0 : (roll < 0.85 ? 1 : 2);
+      queueSpawn(rand(50, W - 50), 1.6, tier);
+    }
+  }
+
+  // ---- warnings: the big ones ----
+  for (var wi = 0; wi < warns.length; wi++) {
+    var wn = warns[wi];
+    if (!wn.done && game.elapsed >= wn.t) {
+      wn.done = true; game.warnT = 2.2; SFX.warn();
+      queueSpawn(rand(W * 0.25, W * 0.75), 2.0, 2);
+      queueSpawn(rand(40, W - 40), 2.7, 0);
+      queueSpawn(rand(40, W - 40), 3.4, 0);
+    }
+  }
+
+  // ---- pending spawns -> real tornadoes ----
+  for (var pi = pending.length - 1; pi >= 0; pi--) {
+    if (game.elapsed >= pending[pi].at) { spawnTornado(pending[pi].x, pending[pi].tier); pending.splice(pi, 1); }
+  }
+
+  // ---- lightning (cosmetic) ----
+  boltTimer -= dt;
+  if (boltTimer <= 0) { boltTimer = rand(4, 9); game.flash = 0.55; game.boltT = 0.16; game.boltX = rand(30, W - 30); SFX.thunder(); }
+  if (game.flash > 0) game.flash -= dt * 1.6;
+  if (game.boltT > 0) game.boltT -= dt;
+
+  // ---- tornadoes ----
+  for (var ti = tornadoes.length - 1; ti >= 0; ti--) {
+    var t = tornadoes[ti];
+    t.t += dt;
+    t.y += t.sp * dt;
+    t.x = t.bx + Math.sin(t.t * 2 + t.ph) * 26;
+    if (t.y > H + 90) { tornadoes.splice(ti, 1); continue; }
+    // probe hits: funnel is a vertical band above the tornado base
+    for (var qi = probes.length - 1; qi >= 0; qi--) {
+      var q = probes[qi];
+      var dx = q.x - t.x;
+      var inBand = Math.abs(dx) < t.r * 0.95 && q.y > t.y - t.r * 2.3 && q.y < t.y + 12;
+      if (inBand) {
+        probes.splice(qi, 1);
+        addScore(50, t.x, t.y - t.r * 1.6, "DATA! +50", "#7effa0");
+        SFX.data();
+        t.tier--; 
+        for (var di = 0; di < 12; di++) parts.push({ x: t.x, y: t.y - t.r * 0.6, vx: rand(-120, 120), vy: rand(-160, -30), t: rand(0.3, 0.7), c: "#cfc4ba" });
+        if (t.tier < 0) {
+          addScore(25, t.x, t.y - t.r, "GONE! +25", "#7effa0");
+          tornadoes.splice(ti, 1);
+          SFX.poof();
+        } else {
+          t.r = [24, 34, 46][t.tier];
+        }
+        break;
+      }
+    }
+    if (ti >= tornadoes.length || tornadoes[ti] !== t) continue;
+    // van collision (forgiving)
+    if (game.invulnT <= 0) {
+      var vdx = van.x - t.x, vdy = van.y - (t.y - t.r * 0.5);
+      var rr = t.r * 0.62 + 24;
+      if (vdx * vdx + vdy * vdy < rr * rr) hurt();
+    }
+  }
+
+  // ---- hail ----
+  for (var hi2 = hails.length - 1; hi2 >= 0; hi2--) {
+    var h = hails[hi2];
+    h.y += h.sp * dt; h.x += h.dr * dt;
+    if (h.y > H + 20) { hails.splice(hi2, 1); continue; }
+    if (game.invulnT <= 0) {
+      var hx = van.x - h.x, hy = van.y - h.y;
+      if (hx * hx + hy * hy < 34 * 34) { hails.splice(hi2, 1); hurt(); }
+    }
+  }
+
+  // ---- tokens ----
+  for (var ki = tokens.length - 1; ki >= 0; ki--) {
+    var k = tokens[ki];
+    k.y += 130 * dt;
+    k.x += Math.sin(game.elapsed * 3 + k.ph) * 22 * dt;
+    if (k.y > yBot - 4) { tokens.splice(ki, 1); continue; } // never fall into the thumb zone
+    var kdx = van.x - k.x, kdy = van.y - k.y;
+    if (kdx * kdx + kdy * kdy < 38 * 38) {
+      if (k.balloon) { addScore(25, k.x, k.y - 14, "+25", "#7ee7ff"); SFX.balloon(); }
+      else { addScore(10, k.x, k.y - 14, "+10", "#ffd23f"); SFX.pickup(); }
+      for (var si = 0; si < 6; si++) parts.push({ x: k.x, y: k.y, vx: rand(-70, 70), vy: rand(-100, -10), t: 0.4, c: k.balloon ? "#7ee7ff" : "#ffd23f" });
+      tokens.splice(ki, 1);
+    }
+  }
+
+  // ---- probes (launched up into the storm) ----
+  for (var qi2 = probes.length - 1; qi2 >= 0; qi2--) {
+    var p = probes[qi2];
+    p.y -= 300 * dt; p.t += dt;
+    if (p.y < H * 0.10) probes.splice(qi2, 1);
+  }
+
+  // ---- fx ----
+  for (var fi = floaters.length - 1; fi >= 0; fi--) {
+    var f = floaters[fi]; f.t -= dt; f.y -= 40 * dt;
+    if (f.t <= 0) floaters.splice(fi, 1);
+  }
+  for (var ei = parts.length - 1; ei >= 0; ei--) {
+    var e = parts[ei]; e.t -= dt; e.x += e.vx * dt; e.y += e.vy * dt; e.vy += 300 * dt;
+    if (e.t <= 0) parts.splice(ei, 1);
+  }
+  if (game.shake > 0) game.shake -= dt;
+
+  // ---- win ----
+  if (game.timeLeft <= 0 && game.state === "PLAY") {
+    game.state = "WIN"; game.winT = 0;
+    addScore(100, van.x, van.y - 60, "SAFE! +100", "#7effa0");
+    SFX.win(); saveHi();
+  }
+}
+
+function pressA() {
+  if (game.state === "PLAY") {
+    if (game.probeCool <= 0) {
+      probes.push({ x: van.x, y: van.y - 34, t: 0 });
+      game.probeCool = 1.1; SFX.probe();
+    } else { SFX.empty(); }
+  } else if (game.state === "TITLE") { reset(); }
+  else if (game.state === "WIN" || game.state === "LOSE") {
+    if (game.winT > 0.8) reset();
+  }
+}
+function pressB() {
+  if (game.state !== "PLAY") return;
+  if (game.shields > 0 && game.shieldT <= 0) {
+    game.shields--; game.shieldT = 0.9; SFX.shield();
+  } else { SFX.empty(); }
+}
+
+// ============================ drawing ============================
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function txt(s, x, y, size, fill, strokeW, align) {
+  ctx.font = "900 " + size + 'px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = align || "center"; ctx.textBaseline = "middle";
+  if (strokeW) { ctx.lineWidth = strokeW; ctx.strokeStyle = "rgba(10,16,30,.9)"; ctx.strokeText(s, x, y); }
+  ctx.fillStyle = fill; ctx.fillText(s, x, y);
+}
+function fitText(s, x, y, size, fill, strokeW, align) {
+  var px = size;
+  ctx.font = "900 " + px + 'px "Segoe UI", system-ui, sans-serif';
+  while (px > 12 && ctx.measureText(s).width > W - 28) {
+    px -= 2;
+    ctx.font = "900 " + px + 'px "Segoe UI", system-ui, sans-serif';
+  }
+  txt(s, x, y, px, fill, strokeW, align);
+}
+function drawScrim() {
+  // darken behind the touch controls so buttons always read
+  var g = ctx.createLinearGradient(0, H - 260, 0, H);
+  g.addColorStop(0, "rgba(6,10,20,0)");
+  g.addColorStop(1, "rgba(6,10,20,0.74)");
+  ctx.fillStyle = g; ctx.fillRect(0, H - 260, W, 260);
+}
+
+function drawSky(pg) {
+  var g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, pg > 0.5 ? "#1a2f4a" : "#22406b");
+  g.addColorStop(0.45, "#3a6f5c");
+  g.addColorStop(0.75, "#4f9a63");
+  g.addColorStop(1, "#63b06e");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // dark storm clouds up top
+  ctx.fillStyle = "rgba(16,26,44,.85)";
+  for (var i = 0; i < 5; i++) {
+    var cx = (i * 97 + 40) % W, cy = 26 + (i % 3) * 16;
+    ctx.beginPath(); ctx.ellipse(cx, cy, 70, 26, 0, 0, TAU); ctx.fill();
+  }
+}
+
+function drawField(pg) {
+  var top = H * 0.14, bot = H;
+  // grass base
+  ctx.fillStyle = "#4f9a5e"; ctx.fillRect(0, top, W, bot - top);
+  // scrolling road down the middle
+  ctx.fillStyle = "#67606e"; ctx.fillRect(W / 2 - 44, top, 88, bot - top);
+  ctx.fillStyle = "rgba(255,255,255,.75)";
+  var dashH = 46, gap = 40, off = game.scroll % (dashH + gap);
+  for (var y = top - dashH + off; y < bot; y += dashH + gap) ctx.fillRect(W / 2 - 4, y, 8, dashH);
+  // fences
+  ctx.strokeStyle = "rgba(60,40,30,.5)"; ctx.lineWidth = 3;
+  var fGap = 240, fOff = (game.scroll * 1.0) % fGap;
+  for (var fy = top - fGap + fOff; fy < bot; fy += fGap) {
+    ctx.beginPath(); ctx.moveTo(0, fy); ctx.lineTo(W / 2 - 46, fy); ctx.moveTo(W / 2 + 46, fy); ctx.lineTo(W, fy); ctx.stroke();
+  }
+  // tufts + bushes
+  var range = 1400;
+  for (var i = 0; i < 26; i++) {
+    var seed = i * 137.5;
+    var tx = (seed * 7.3) % W;
+    var ty = top + (((seed * 13.7) + game.scroll) % range) / range * (bot - top);
+    if (i % 6 === 0) {
+      if (tx < W / 2 - 62 || tx > W / 2 + 62) { ctx.fillStyle = "#2e7d44"; ctx.beginPath(); ctx.ellipse(tx, ty, 16, 10, 0, 0, TAU); ctx.fill(); }
+    }
+    else { ctx.strokeStyle = "#3f8e50"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(tx + 4, ty - 8); ctx.moveTo(tx + 6, ty); ctx.lineTo(tx + 8, ty - 7); ctx.stroke(); }
+  }
+}
+
+function drawRain(pg) {
+  if (pg < 0.15) return;
+  var n = Math.floor(lerp(10, 44, (pg - 0.15) / 0.85));
+  ctx.strokeStyle = "rgba(190,220,255,.4)"; ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (var i = 0; i < n && i < rain.length; i++) {
+    var r = rain[i];
+    var rx = ((r.x * W) + game.elapsed * 40 * r.s) % W;
+    var ry = ((r.y * H) + game.elapsed * 520 * r.s) % H;
+    ctx.moveTo(rx, ry); ctx.lineTo(rx - 6, ry + 16);
+  }
+  ctx.stroke();
+}
+
+function drawVan(x, y, tilt, t) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(tilt);
+  // shadow
+  ctx.fillStyle = "rgba(0,0,0,.25)";
+  ctx.beginPath(); ctx.ellipse(0, 20, 38, 8, 0, 0, TAU); ctx.fill();
+  // wheels
+  ctx.fillStyle = "#20242c";
+  ctx.beginPath(); ctx.arc(-20, 16, 9, 0, TAU); ctx.arc(20, 16, 9, 0, TAU); ctx.fill();
+  ctx.fillStyle = "#9aa2ad";
+  ctx.beginPath(); ctx.arc(-20, 16, 4, 0, TAU); ctx.arc(20, 16, 4, 0, TAU); ctx.fill();
+  // body
+  rr(-33, -14, 66, 28, 7); ctx.fillStyle = "#e04338"; ctx.fill();
+  ctx.fillStyle = "#b52f26"; rr(-33, 2, 66, 12, 5); ctx.fill();
+  // windows
+  ctx.fillStyle = "#bfe6ff";
+  rr(-26, -10, 16, 12, 3); ctx.fill(); rr(10, -10, 16, 12, 3); ctx.fill();
+  // radar dish on pole (spins)
+  ctx.strokeStyle = "#5a6270"; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(0, -14); ctx.lineTo(0, -30); ctx.stroke();
+  ctx.save(); ctx.translate(0, -32); ctx.rotate(t * 3);
+  ctx.fillStyle = "#d8dee6"; ctx.beginPath(); ctx.ellipse(0, 0, 12, 5, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = "#8b95a3"; ctx.beginPath(); ctx.ellipse(4, 0, 5, 2.4, 0, 0, TAU); ctx.fill();
+  ctx.restore();
+  // the weatherman with his mic
+  ctx.fillStyle = "#f2c99a"; ctx.beginPath(); ctx.arc(18, -22, 6, 0, TAU); ctx.fill();
+  ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.arc(18, -25, 7, Math.PI, 0); ctx.fill(); ctx.fillRect(11, -25, 14, 3);
+  ctx.fillStyle = "#2b6cb0"; ctx.fillRect(13, -17, 10, 8);
+  ctx.strokeStyle = "#222"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(25, -16); ctx.lineTo(30, -22); ctx.stroke();
+  ctx.fillStyle = "#222"; ctx.beginPath(); ctx.arc(30, -22, 3, 0, TAU); ctx.fill();
+  // headlights
+  ctx.fillStyle = "#ffe9a3"; rr(-30, 6, 7, 5, 2); ctx.fill(); rr(23, 6, 7, 5, 2); ctx.fill();
+  ctx.restore();
+}
+
+function drawTornado(t, time) {
+  var baseY = t.y;
+  // shadow
+  ctx.fillStyle = "rgba(20,25,20,.3)";
+  ctx.beginPath(); ctx.ellipse(t.x, baseY + 6, t.r * 1.2, 10, 0, 0, TAU); ctx.fill();
+  // funnel (stacked ellipses, wide at ground)
+  for (var i = 0; i < 8; i++) {
+    var w = t.r * (0.22 + i * 0.115);
+    var yy = baseY - i * t.r * 0.26;
+    ctx.fillStyle = (i + Math.floor(time * 9)) % 2 ? "#7d7269" : "#8f847a";
+    ctx.beginPath(); ctx.ellipse(t.x + Math.sin(time * 6 + i) * 3, yy, w, w * 0.34, 0, 0, TAU); ctx.fill();
+  }
+  // debris ring
+  ctx.fillStyle = "#5f564d";
+  for (var k = 0; k < 8; k++) {
+    var a = time * 5 + k * TAU / 8;
+    ctx.beginPath(); ctx.arc(t.x + Math.cos(a) * t.r * 1.15, baseY + Math.sin(a) * 5, 3, 0, TAU); ctx.fill();
+  }
+  // eyes (kid-friendly grumpy funnel)
+  var ey = baseY - t.r * 0.15, ex = t.r * 0.34;
+  ctx.fillStyle = "#fff";
+  ctx.beginPath(); ctx.arc(t.x - ex, ey, 5, 0, TAU); ctx.arc(t.x + ex, ey, 5, 0, TAU); ctx.fill();
+  ctx.fillStyle = "#1a1a1a";
+  ctx.beginPath(); ctx.arc(t.x - ex, ey + 1, 2.4, 0, TAU); ctx.arc(t.x + ex, ey + 1, 2.4, 0, TAU); ctx.fill();
+  ctx.strokeStyle = "#1a1a1a"; ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(t.x - ex - 5, ey - 8); ctx.lineTo(t.x - ex + 3, ey - 5);
+  ctx.moveTo(t.x + ex + 5, ey - 8); ctx.lineTo(t.x + ex - 3, ey - 5);
+  ctx.stroke();
+}
+
+function drawUmbrella(x, y, t) {
+  ctx.strokeStyle = "#5a3a22"; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(x, y - 40); ctx.lineTo(x, y - 62); ctx.stroke();
+  for (var i = 0; i < 4; i++) {
+    ctx.fillStyle = i % 2 ? "#e04338" : "#f4f6f8";
+    ctx.beginPath();
+    ctx.arc(x, y - 62, 44, Math.PI + i * Math.PI / 4, Math.PI + (i + 1) * Math.PI / 4);
+    ctx.lineTo(x, y - 62); ctx.closePath(); ctx.fill();
+  }
+}
+
+function drawSunToken(k, time) {
+  ctx.save(); ctx.translate(k.x, k.y);
+  ctx.strokeStyle = "#ffd23f"; ctx.lineWidth = 3;
+  for (var i = 0; i < 8; i++) {
+    var a = time * 1.5 + i * TAU / 8;
+    ctx.beginPath(); ctx.moveTo(Math.cos(a) * 14, Math.sin(a) * 14); ctx.lineTo(Math.cos(a) * 20, Math.sin(a) * 20); ctx.stroke();
+  }
+  ctx.fillStyle = "#ffcf33"; ctx.beginPath(); ctx.arc(0, 0, 13, 0, TAU); ctx.fill();
+  ctx.fillStyle = "#b3541e";
+  ctx.beginPath(); ctx.arc(-4, -2, 1.8, 0, TAU); ctx.arc(4, -2, 1.8, 0, TAU); ctx.fill();
+  ctx.strokeStyle = "#b3541e"; ctx.lineWidth = 1.6;
+  ctx.beginPath(); ctx.arc(0, 2, 5, 0.3, Math.PI - 0.3); ctx.stroke();
+  ctx.restore();
+}
+function drawBalloon(k, time) {
+  ctx.save(); ctx.translate(k.x, k.y);
+  ctx.strokeStyle = "#e8e8e8"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(0, 10); ctx.quadraticCurveTo(4, 18, 0, 24); ctx.stroke();
+  ctx.fillStyle = "#7e6b4f"; rr(-5, 24, 10, 7, 2); ctx.fill();
+  ctx.fillStyle = "#38b6e0"; ctx.beginPath(); ctx.ellipse(0, 0, 12, 14, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.beginPath(); ctx.ellipse(-4, -5, 3.4, 4.6, -0.5, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+function drawHail(h) {
+  ctx.fillStyle = "rgba(210,235,255,.9)";
+  ctx.beginPath(); ctx.arc(h.x, h.y, 6, 0, TAU); ctx.fill();
+  ctx.strokeStyle = "rgba(150,190,230,.5)"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(h.x, h.y - 8); ctx.lineTo(h.x, h.y - 16); ctx.stroke();
+}
+function drawProbe(p) {
+  ctx.save(); ctx.translate(p.x, p.y);
+  if (p.t > 0.12) {
+    ctx.strokeStyle = "#e8e8e8"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(0, -14, 10, Math.PI, 0); ctx.closePath(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-10, -14); ctx.lineTo(-4, 0); ctx.moveTo(10, -14); ctx.lineTo(4, 0); ctx.stroke();
+  }
+  ctx.fillStyle = "#ff8c2e"; rr(-4, -6, 8, 14, 3); ctx.fill();
+  ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.arc(0, -8, 2.6, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+
+function drawRadar(time) {
+  var cx = W - 46, cy = 48, r = 34;
+  ctx.save();
+  ctx.fillStyle = "#06281c";
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.fill();
+  ctx.strokeStyle = "#2e8b57"; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.stroke();
+  ctx.strokeStyle = "rgba(46,139,87,.45)"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(cx, cy, r * 0.55, 0, TAU); ctx.moveTo(cx - r + 3, cy); ctx.lineTo(cx + r - 3, cy); ctx.moveTo(cx, cy - r + 3); ctx.lineTo(cx, cy + r - 3); ctx.stroke();
+  // sweep
+  var sa = time * 3.2;
+  for (var i = 0; i < 10; i++) {
+    ctx.strokeStyle = "rgba(80,255,170," + (0.25 * (1 - i / 10)) + ")";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(sa - i * 0.06) * (r - 4), cy + Math.sin(sa - i * 0.06) * (r - 4));
+    ctx.stroke();
+  }
+  // map world x into radar disc
+  function blip(wx, color, pulse) {
+    var bx = cx + ((wx / W) - 0.5) * r * 1.5;
+    var rr2 = pulse ? 4 + Math.sin(time * 8) * 1.5 : 3;
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(clamp(bx, cx - r + 5, cx + r - 5), cy + 2, rr2, 0, TAU); ctx.fill();
+  }
+  for (var i2 = 0; i2 < pending.length; i2++) {
+    blip(pending[i2].x, "#ffe14d", true);
+  }
+  for (var i3 = 0; i3 < tornadoes.length; i3++) blip(tornadoes[i3].x, "#ff4d3a", false);
+  for (var i4 = 0; i4 < hails.length; i4++) blip(hails[i4].x, "rgba(220,240,255,.7)", false);
+  ctx.restore();
+}
+
+function drawHUD() {
+  // hearts
+  for (var i = 0; i < 3; i++) {
+    var hx = 24 + i * 30, hy = 30;
+    var full = i < game.hearts;
+    ctx.save(); ctx.translate(hx, hy); ctx.scale(1.05, 1.05);
+    ctx.beginPath();
+    ctx.moveTo(0, 6);
+    ctx.bezierCurveTo(-11, -4, -7, -12, 0, -6);
+    ctx.bezierCurveTo(7, -12, 11, -4, 0, 6);
+    ctx.closePath();
+    ctx.fillStyle = full ? "#ff5147" : "rgba(40,50,70,.6)";
+    ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = "rgba(10,16,30,.8)"; ctx.stroke();
+    ctx.restore();
+  }
+  // score + timer bar
+  txt(String(game.score), W / 2, 26, 30, "#fff", 5);
+  var bw = W * 0.4, bx = W / 2 - bw / 2, by = 46;
+  ctx.fillStyle = "rgba(10,16,30,.55)"; rr(bx, by, bw, 9, 5); ctx.fill();
+  var frac = game.timeLeft / CHASE_TIME;
+  ctx.fillStyle = frac > 0.3 ? "#ffd23f" : "#ff5147";
+  if (frac > 0) { rr(bx, by, Math.max(6, bw * frac), 9, 5); ctx.fill(); }
+  // shield count on B + probe cooldown handled by DOM below
+  drawRadar(game.elapsed);
+  // warning banner
+  if (game.warnT > 0) {
+    var a = 0.6 + 0.4 * Math.sin(game.elapsed * 20);
+    ctx.fillStyle = "rgba(255,60,40," + (0.25 * a) + ")"; ctx.fillRect(0, 0, W, H);
+    fitText("TORNADO WARNING!", W / 2, H * 0.30, 30, "#fff", 6);
+    txt("BIG ONE COMING — GET READY!", W / 2, H * 0.30 + 40, 15, "#ffd23f", 4);
+  }
+  if (game.goT > 0) fitText("GO!", W / 2, H * 0.36, 54, "#ffd23f", 8);
+}
+
+function drawTitle(time) {
+  drawSky(0); drawField(0);
+  drawScrim();
+  var cz = H - 240; // top of the touch-control zone
+  if (H < 620) {
+    // compact title for short/wide windows
+    fitText("STORM CHASER", W / 2, 64, 40, "#ffd23f", 8);
+    txt("chase the storm. dodge the twist.", W / 2, 100, 12, "#eaf2ff", 3);
+    txt("HI  " + game.hi, W / 2, 124, 13, "#ffd23f", 3);
+    drawVan(W / 2, Math.max(cz - 120, 170), Math.sin(time * 2) * 0.05, time);
+    var pp = 0.7 + 0.3 * Math.sin(time * 4);
+    ctx.globalAlpha = pp;
+    txt("TAP A TO START", W / 2, cz - 74, 20, "#ffd23f", 5);
+    ctx.globalAlpha = 1;
+    txt("\u25C0\u25B6 DRIVE", W * 0.22, cz - 28, 12, "#ffffff", 3);
+    txt("A PROBE", W * 0.50, cz - 28, 12, "#7effa0", 3);
+    txt("B UMBRELLA", W * 0.79, cz - 28, 12, "#7ecbff", 3);
+    return;
+  }
+  txt("a weather arcade by Jim \u2602", W / 2, 86, 11, "rgba(255,255,255,.8)", 3);
+  fitText("STORM CHASER", W / 2, 126, 48, "#ffd23f", 8);
+  txt("chase the storm. dodge the twist.", W / 2, 168, 14, "#eaf2ff", 4);
+  txt("HI  " + game.hi, W / 2, 196, 15, "#ffd23f", 4);
+  // demo tornado spinning
+  drawTornado({ x: W / 2, y: Math.max(cz - 260, 300), r: 40, ph: 0 }, time);
+  // demo van
+  var bob = Math.sin(time * 6) * 2;
+  drawVan(W / 2, cz - 130 + bob, Math.sin(time * 2) * 0.05, time);
+  var pulse = 0.7 + 0.3 * Math.sin(time * 4);
+  ctx.globalAlpha = pulse;
+  txt("TAP A TO START", W / 2, cz - 70, 24, "#ffd23f", 6);
+  ctx.globalAlpha = 1;
+  txt("\u25C0\u25B6 DRIVE", W * 0.22, cz - 18, 13, "#ffffff", 4);
+  txt("A PROBE", W * 0.50, cz - 18, 13, "#7effa0", 4);
+  txt("B UMBRELLA", W * 0.79, cz - 18, 13, "#7ecbff", 4);
+}
+
+function drawEnd(time, won) {
+  drawSky(won ? 0.12 : 1); drawField(0); // win: skies clear
+  drawScrim();
+  var cz = H - 240;
+  if (won) {
+    var sy = H >= 620 ? H * 0.185 : 96;
+    // clearing-sky glow behind the sun
+    var glow = ctx.createRadialGradient(W / 2, sy, 8, W / 2, sy, 130);
+    glow.addColorStop(0, "rgba(185,228,255,.8)");
+    glow.addColorStop(1, "rgba(185,228,255,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(W / 2, sy, 130, 0, TAU); ctx.fill();
+    if (H >= 620) {
+      var sx = W / 2;
+      ctx.strokeStyle = "#ffd23f"; ctx.lineWidth = 5;
+      for (var i = 0; i < 12; i++) {
+        var a = time * 0.8 + i * TAU / 12;
+        ctx.beginPath(); ctx.moveTo(sx + Math.cos(a) * 52, sy + Math.sin(a) * 52); ctx.lineTo(sx + Math.cos(a) * 68, sy + Math.sin(a) * 68); ctx.stroke();
+      }
+      ctx.fillStyle = "#ffcf33"; ctx.beginPath(); ctx.arc(sx, sy, 46, 0, TAU); ctx.fill();
+      ctx.fillStyle = "#b3541e";
+      ctx.beginPath(); ctx.arc(sx - 14, sy - 8, 5, 0, TAU); ctx.arc(sx + 14, sy - 8, 5, 0, TAU); ctx.fill();
+      ctx.strokeStyle = "#b3541e"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(sx, sy + 6, 18, 0.3, Math.PI - 0.3); ctx.stroke();
+    } else {
+      ctx.fillStyle = "#ffcf33"; ctx.beginPath(); ctx.arc(W / 2, sy, 26, 0, TAU); ctx.fill();
+    }
+    // confetti (kept inside the frame)
+    var cN = H >= 620 ? 24 : 14, cTop = H >= 620 ? 0.62 : 0.45;
+    for (var pi = 0; pi < cN; pi++) {
+      var py = ((pi * 173 + time * 160) % (H * cTop)) + 30;
+      var pxx = clamp((pi * 97) % W, 6, W - 12);
+      ctx.fillStyle = ["#ffd23f", "#7effa0", "#7ecbff", "#ff8c2e"][pi % 4];
+      ctx.fillRect(pxx, py, 6, 10);
+    }
+    if (game.newBest) txt("NEW BEST!", W / 2, H * 0.40, 20, "#ffd23f", 5);
+    fitText("STORM CHASED!", W / 2, H >= 620 ? H * 0.47 : 70, 34, "#7effa0", 8);
+  } else {
+    if (H >= 620) drawTornado({ x: W / 2, y: H * 0.28, r: 46, ph: 0 }, time);
+    fitText("BLOWN AWAY!", W / 2, H >= 620 ? H * 0.47 : 70, 34, "#ff8a7f", 8);
+  }
+  var rowY = H >= 620 ? H * 0.545 : cz - 108;
+  txt("SCORE " + game.score, W / 2, rowY, 24, "#fff", 6);
+  txt("BEST " + game.hi, W / 2, rowY + 34, 17, "#ffd23f", 5);
+  if (game.winT > 0.8) {
+    var promptY = H >= 620 ? H * 0.655 : cz - 34;
+    var p2 = 0.85 + 0.15 * Math.sin(time * 4);
+    var pw = 246;
+    ctx.fillStyle = "rgba(10,16,30,.78)";
+    rr(W / 2 - pw / 2, promptY - 20, pw, 40, 20); ctx.fill();
+    ctx.globalAlpha = p2;
+    txt("TAP A TO PLAY AGAIN", W / 2, promptY, 17, "#fff", 4);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function draw(time) {
+  var pg = progress();
+  ctx.save();
+  if (game.state === "PLAY" && game.shake > 0) {
+    ctx.translate(rand(-1, 1) * 9 * game.shake, rand(-1, 1) * 9 * game.shake);
+  }
+  if (game.state === "TITLE") drawTitle(time);
+  else if (game.state === "WIN") drawEnd(time, true);
+  else if (game.state === "LOSE") drawEnd(time, false);
+  else {
+    drawSky(pg); drawField(pg); drawRain(pg);
+    for (var i = 0; i < tokens.length; i++) (tokens[i].balloon ? drawBalloon : drawSunToken)(tokens[i], time);
+    for (var j = 0; j < probes.length; j++) drawProbe(probes[j]);
+    for (var k2 = 0; k2 < hails.length; k2++) drawHail(hails[k2]);
+    for (var m = 0; m < tornadoes.length; m++) drawTornado(tornadoes[m], time);
+    if (game.shieldT > 0) drawUmbrella(van.x, van.y, time);
+    var blink = game.invulnT > 0 && Math.floor(time * 12) % 2 === 0;
+    if (!blink) drawVan(van.x, van.y, van.tilt, time);
+    for (var n = 0; n < parts.length; n++) {
+      ctx.fillStyle = parts[n].c; ctx.globalAlpha = clamp(parts[n].t * 2.5, 0, 1);
+      ctx.fillRect(parts[n].x - 2, parts[n].y - 2, 5, 5);
+    }
+    ctx.globalAlpha = 1;
+    for (var f2 = 0; f2 < floaters.length; f2++) {
+      var fl = floaters[f2];
+      ctx.globalAlpha = clamp(fl.t * 2, 0, 1);
+      txt(fl.txt, fl.x, fl.y, 18, fl.c, 5);
+    }
+    ctx.globalAlpha = 1;
+    if (game.boltT > 0) {
+      ctx.strokeStyle = "#eaf2ff"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(game.boltX, 10);
+      var bx2 = game.boltX;
+      for (var seg = 0; seg < 6; seg++) { bx2 += rand(-24, 24); ctx.lineTo(bx2, 10 + (seg + 1) * 26); }
+      ctx.stroke();
+    }
+    if (game.flash > 0) { ctx.fillStyle = "rgba(240,247,255," + (game.flash * 0.35) + ")"; ctx.fillRect(0, 0, W, H); }
+    drawHUD();
+    drawScrim();
+  }
+  ctx.restore();
+}
+
+// ============================ DOM HUD sync ============================
+var coolA = document.getElementById("coolA");
+var cntB = document.getElementById("cntB");
+function syncDom() {
+  if (game.state === "PLAY") {
+    coolA.style.height = game.probeCool > 0 ? (game.probeCool / 1.1 * 100).toFixed(0) + "%" : "0%";
+    cntB.textContent = String(game.shields);
+    cntB.style.display = "block";
+  } else {
+    coolA.style.height = "0%";
+    cntB.style.display = "none";
+  }
+}
+
+// ============================ main loop ============================
+var last = performance.now();
+function frame(now) {
+  var dt = clamp((now - last) / 1000, 0, 0.05);
+  last = now;
+  var time = now / 1000;
+  pollInput();
+  if (game.state === "PLAY") update(dt);
+  else {
+    game.winT += dt;
+    if ((input.a && !prevA) || tapFlag) {
+      tapFlag = false;
+      if (game.state === "TITLE") reset();
+      else if (game.winT > 0.8) reset();
+    }
+    prevA = input.a; prevB = input.b;
+  }
+  draw(time);
+  syncDom();
+  for (var kk in latch) delete latch[kk]; // latch lives exactly one frame
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ============================ test hooks (not used by the game UI) ============================
+window.GAME = {
+  snap: function () {
+    return {
+      state: game.state, score: game.score, hearts: game.hearts, shields: game.shields,
+      timeLeft: +game.timeLeft.toFixed(1), elapsed: +game.elapsed.toFixed(1),
+      tornadoes: tornadoes.map(function (t) { return { x: Math.round(t.x), y: Math.round(t.y), r: Math.round(t.r) }; }),
+      hails: hails.length, tokens: tokens.length,
+      probes: probes.length, pending: pending.length,
+      vanX: Math.round(van.x), vanY: Math.round(van.y), fps: Math.round(game.fps),
+      errors: window.__errors.length
+    };
+  },
+  _skip: function () { game.elapsed = Math.max(game.elapsed, CHASE_TIME - 1.2); },
+  _hurt: function () { game.invulnT = 0; game.shieldT = 0; hurt(); },
+  _tapA: function () { tapFlag = game.state !== "PLAY" ? true : tapFlag; pressA(); }
+};
+
+})();
+</script>
+</body>
+</html>
