@@ -109,7 +109,7 @@ function setLandscape(on){
 // forward run is shorter (250 px vs 420), so every forward speed takes L.spd (0.6) and the reaction time is the same.
 function titleLayout(){
   if (!padMode()) return { W:PW, H:PH, horizon:150, propY:[180, 760], sky:{ x:195, y:62, w:390, h:150 }, ground:{ x:195, y:455, w:390, h:610 }, road:{ x:195, y:455, w:200, h:610 }, canopy:{ x:195, y:138, w:390, h:26 },
-    logo:{ x:195, y:118, w:324, h:130 }, nameY:76, chaserY:120, subY:160, hero:{ x:150, y:430 }, demoT:{ x:285, y:300, r:36 }, promptY:496, instrY:[538, 558], hiY:580, creditY:26, deck:true };   // the deck starts at 592: hints and BEST fit above it, the credit sits in the sky above the logo
+    logo:{ x:195, y:118, w:324, h:130 }, nameY:76, chaserY:120, subY:160, hero:{ x:150, y:430 }, demoT:{ x:285, y:300, r:36 }, promptY:492, instrY:[534, 554], hiY:576, creditY:26, deck:true };   // the deck starts at 592: hints and BEST fit above it, the credit sits in the sky above the logo
   return { W:LW, H:LH, horizon:96, propY:[112, 390], sky:{ x:422, y:40, w:844, h:100 }, ground:{ x:422, y:243, w:844, h:294 }, road:{ x:422, y:243, w:300, h:294 }, canopy:{ x:422, y:84, w:844, h:26 },
     logo:{ x:180, y:118, w:324, h:130 }, nameY:76, chaserY:120, subY:160, hero:{ x:620, y:320 }, demoT:{ x:760, y:210, r:34 }, promptY:246, instrY:[292, 314], hiY:338, creditY:366, deck:false };
 }
@@ -352,11 +352,11 @@ class Title extends Phaser.Scene {
     this.tweens.add({ targets:this.van, y:L.hero.y - 4, duration:700, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
     this.tweens.add({ targets:this.van.driver, angle:{ from:-3, to:3 }, duration:900, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
     // the one start prompt on a dark plate, so it reads in both phases of its blink
-    panel(this, L.logo.x, L.promptY, 232, 40, 'ui-grey', 29);
+    panel(this, L.logo.x, L.promptY, 284, 40, 'ui-grey', 29);   // the prompt measures 260 px: 12 px of panel on each side
     this.prompt = tx(this, L.logo.x, L.promptY, 'PRESS A TO START', 20, '#ffd93d').setLetterSpacing(2).setDepth(30);
     this.tweens.add({ targets:this.prompt, alpha:0.35, duration:520, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
     tx(this, L.logo.x, L.instrY[0], 'DODGE THE TWISTERS - READ THE RADAR', 14, '#ffffff');
-    tx(this, L.logo.x, L.instrY[1], 'A DROPS A PROBE - B IS A SPEED BURST', 14, '#ffffff');
+    tx(this, L.logo.x, L.instrY[1], 'A DROPS A PROBE - B IS A SPEED BURST', 14, '#ffffff');   // 353 / 338 px wide on 390: no letter-spacing to spare
     this.hiTxt = tx(this, L.logo.x, L.hiY, 'BEST  ' + hi, 14, '#7effa0');
     tx(this, L.logo.x, L.creditY, 'by Jim Cantore · rebuilt by Wozniak', 12, '#ffffff');
     if (L.deck) this.buildDeck();
@@ -446,7 +446,7 @@ class Play extends Phaser.Scene {
     window.__errors = window.__errors || [];
 
     buildWorld(this, L);
-    this.rain = this.add.particles(0, 0, 'rain', { x:{ min:-20, max:L.W + 20 }, y:-12, speedY:{ min:520, max:680 }, speedX:60, lifespan:1400, alpha:{ min:0.45, max:0.7 }, scale:{ min:0.8, max:1.7 }, tint:[0xbfe8ff, 0x8bbbe6], frequency:24, quantity:1 }).setDepth(50);
+    this.rain = this.add.particles(0, 0, 'rain', { x:{ min:-20, max:L.W + 20 }, y:-12, speedY:{ min:520, max:680 }, speedX:60, lifespan:1400, alpha:{ min:0.5, max:0.75 }, scale:{ min:1.0, max:2.0 }, tint:[0xbfe8ff, 0x8bbbe6], frequency:14, quantity:1 }).setDepth(50);
     this.van = buildVan(this, 30).setPosition(L.roadCx, L.vanY0);
     this.vanX = L.roadCx; this.vanY = L.vanY0; this.tilt = 0;
     this.buildHUD();
@@ -789,7 +789,7 @@ class Play extends Phaser.Scene {
     if (this.boltT > 0){ this.boltT -= dt; if (this.boltT <= 0 && this.bolt){ this.bolt.destroy(); this.bolt = null; this.skyLit(false); } }
 
     // ---- rain follows the storm ----
-    this.rain.frequency = lerp(24, 7, pg) / L.spd;   // rain across the playfield from the first second, thickening as the storm builds
+    this.rain.frequency = lerp(14, 5, pg) / L.spd;   // rain across the playfield from the first second, thickening as the storm builds
 
     // ---- tornadoes: touch down on the horizon, advance, grow; the nearer, the harder the ground shakes ----
     let nearest = 9999;
