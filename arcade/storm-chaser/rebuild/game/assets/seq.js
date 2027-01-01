@@ -1,7 +1,14 @@
-/* STORM CHASER rebuild - sequence 01: view, HUD, deck, input, layout.  Owns every Phaser object; the sim owns every number.
+/* STORM CHASER rebuild - THE FULL GAME: view, HUD, deck, input, layout, shell.  Owns every Phaser object; the sim owns every number.
    Layout is a pure function of (input mode, viewport): relayout() rebuilds the view from sim state without restarting the run
    (pause survives).  Projection: one for all ground anchors - d = ZC / z_rel, q(d) = d, screenY = horizon + d*roadH,
-   screenX = W/2 + u*rhw1*d, sprite scale = d clamped to 1.15 (van drawn at 64x72 -> 0.75*d -> 48x54 at the rest row). */
+   screenX = W/2 + u*rhw1*d, sprite scale = d clamped to 1.15 (van drawn at 64x72 -> 0.75*d -> 48x54 at the rest row).
+
+   THE SHELL (sc.state): 'title' (the attract drive: the van arrives on the wet road under the supercell, the logo in the HUD type,
+   TAP TO START / PRESS A, CONTINUE + BEST when a save exists, the gear) -> 'play' (the 75-second chase, sim mode 'full', seed
+   from ?seed= or SCSim.SEED) -> the results panel (score / best / probes locked / time; tap or A = again, TITLE chip / B / T /
+   ESC = title) -> 'play' or 'title'.  'seq' = sequence 01 as the self-test (gear > REPLAY SEQUENCE, or ?seq=1): the fixed script,
+   live takeover, the reference end panel.  The WIN payoff: the escape lane at the horizon blooms, the sky lightens, the rain stops
+   and the van drives into the light for 1.6 s before the panel.  Every state relayouts without a restart. */
 (function (root){
   'use strict';
   var SC = root.SCSim, AU = root.SCAudio;
@@ -123,6 +130,7 @@
     this.syncOutline();
   };
   BmText.prototype.setAlign = function (a){ this.align = a; this.place(); return this; };
+  BmText.prototype.setVisible = function (on){ this.c.setVisible(on); this.syncOutline(); return this; };   // the outline copies follow
   BmText.prototype.setColor = function (c){ this.color = c; for (var i = 0; i < this.pool.length; i++) this.pool[i].setTint(c); return this; };
   // POLISH (A1/D5): a 1 px dark OUTLINE (four shadow copies) so a label reads over a funnel, a cloud band or a road
   BmText.prototype.setOutline = function (color){
@@ -163,9 +171,17 @@
     this.paused = false; this.hitstop = 0; this.acc = 0; this.fxOn = true; this.debugOn = false;
     this.fx = []; this.evIdx = 0; this.fxRng = rng(777); this.vt = 0;   // vt = the VIEW clock (fx lifetime): it keeps running after the run ends, so a pop on the last hit finishes
     this.live = false; this.replayT = 0;
-    this.sim = new SC.Sim(SC.SEED, SC.SCRIPT);
+    // the shell: ?seq=1 boots straight into the sequence-01 self-test (the old harness path); otherwise the title
+    var q = {};
+    try { root.location.search.replace(/^[?]/, '').split('&').forEach(function (kv){ var p2 = kv.split('='); if (p2[0]) q[decodeURIComponent(p2[0])] = decodeURIComponent(p2[1] || ''); }); } catch (e){}
+    this.query = q;
+    this.seed = parseInt(q.seed, 10); if (!(this.seed >= 0)) this.seed = SC.SEED;
+    this.state = q.seq ? 'seq' : (q.state === 'play' ? 'play' : 'title');
+    this.sim = this.state === 'title' ? new SC.Sim(this.seed, null, { demo: true }) : this.state === 'seq' ? new SC.Sim(SC.SEED, SC.SCRIPT) : new SC.Sim(this.seed, null);
+    this.overAt = -1; this.overWon = false; this.overShown = false; this.payoff = null; this.scrollX = 0; this.titleChip = null; this.results = null; this.titleInfo = null;
     this.inputState = { x: 0, y: 0 }; this.keys = {};
     this.L = computeLayout(padMode() ? 'pad' : 'touch', root.innerWidth, root.innerHeight, root.devicePixelRatio || 1);
+    document.body.classList.toggle('title', this.state === 'title');
     buildDom(this);
     applyLayout(this, true);
     bindInput(this);
@@ -178,6 +194,17 @@
     root.addEventListener('keydown', unlock);
     document.addEventListener('visibilitychange', function (){ if (document.hidden) self.setPaused(true); });
     root.addEventListener('blur', function (){ self.clearHeld(); });
+    // a tap on the canvas: title -> start; results -> TITLE chip or again
+    this.input.on('pointerdown', function (pointer){ self.onTap(pointer); });
+  };
+  Seq.prototype.onTap = function (pointer){
+    if (pointer && pointer.event && pointer.event.target !== root.game.canvas) return;   // only a tap ON the canvas (the deck / gear sit above it)
+    if (this.state === 'title'){ this.startRun(); return; }
+    if (this.sim.over && this.overShown){
+      var c = this.titleChip;
+      if (c && pointer.x >= c.x && pointer.x <= c.x + c.w && pointer.y >= c.y && pointer.y <= c.y + c.h){ this.toTitle(); return; }
+      if (this.state === 'seq') this.startSeq(); else this.startRun();
+    }
   };
 
   Seq.prototype.clearHeld = function (){
@@ -225,8 +252,20 @@
     if (sc.view) destroyView(sc);
     buildView(sc);
     refreshDeckIcons();
-    // an ended run keeps its end panel across a relayout (rotate / pad change at the LOSE screen)
-    if (sc.sim && sc.sim.over && sc.overShown && !(sc.view.hud.over)){ sc.overShown = false; sc.showOver(sc.sim.over === 'WIN'); }
+    setHudVisible(sc, sc.state !== 'title');
+    // the shell's overlays are rebuilt from state across a relayout (rotate / pad change on the title or at the results)
+    if (sc.state === 'title'){ hideTitle(sc); showTitle(sc); }
+    if (sc.sim && sc.sim.over && sc.overShown && !(sc.view.hud.over)){ sc.overShown = false; sc.showResults(sc.overWon); }
+    if (sc.payoff) startPayoffFx(sc);
+  }
+  function setHudVisible(sc, on){
+    var h = sc.view && sc.view.hud; if (!h) return;
+    h.hearts.forEach(function (i){ i.setVisible(on); });
+    ['score', 'label', 'mph', 'timer'].forEach(function (k){ if (h[k]) h[k].setVisible(on); });
+    if (h.radar) h.radar.setVisible(on);
+    if (h.gauges){ h.gauges.dropIco.setVisible(on); h.gauges.boostIco.setVisible(on); h.gauges.g.setVisible(on); h.dropT.setVisible(on); h.boostT.setVisible(on); }
+    if (h.tick) h.tick.setVisible(on);
+    if (h.prog) h.prog.setVisible(on);
   }
   function pauseHintText(){ return padMode() ? 'PRESS START TO RESUME' : 'TAP OR ENTER TO RESUME'; }
 
@@ -237,7 +276,7 @@
     // root container and the graphics layers, so a relayout (rotate, pad attach/detach, fullscreen) left the old HUD, radar,
     // gauges and actor sprites on the display list - a duplicated timer/radar at the old layout's positions
     v.root.destroy();
-    ['furrows', 'wires', 'dashG', 'debugG', 'vigG', 'beamG', 'lightG', 'groundTile', 'rainFar', 'rainNear', 'dbg'].forEach(function (k){ if (v[k]){ v[k].destroy(); v[k] = null; } });
+    ['furrows', 'wires', 'dashG', 'debugG', 'vigG', 'beamG', 'lightG', 'groundTile', 'rainFar', 'rainNear', 'dbg', 'shafts', 'skyLit'].forEach(function (k){ if (v[k]){ v[k].destroy(); v[k] = null; } });
     var h = v.hud;
     if (h){
       h.hearts.forEach(function (i){ i.destroy(); });
@@ -246,9 +285,12 @@
       (h.pulseDots || []).forEach(function (i){ i.destroy(); });
       if (h.gauges){ h.gauges.dropIco.destroy(); h.gauges.boostIco.destroy(); h.gauges.g.destroy(); h.dropT.destroy(); h.boostT.destroy(); }
       if (h.tick) h.tick.destroy();
+      if (h.prog) h.prog.destroy();
       if (h.over) h.over.forEach(function (o){ o.destroy(); });
       if (h.tag) h.tag.destroy();
+      if (h.vanMark) h.vanMark.destroy();
     }
+    if (sc.titleObjs){ sc.titleObjs.forEach(function (o){ if (o && o.destroy) o.destroy(); }); sc.titleObjs = null; sc.titleChip = null; }
     for (var id in v.torn){ var oo = v.torn[id]; oo.scud.destroy(); oo.funnel.destroy(); oo.dust.destroy(); oo.whirl.destroy(); oo.bite.destroy(); oo.debris.forEach(function (d){ d.destroy(); }); }
     for (id in v.hail){ var ho = v.hail[id]; ho.ring.destroy(); ho.stone.destroy(); ho.shadow.destroy(); ho.g.destroy(); }
     for (id in v.tok){ var to = v.tok[id]; to.img.destroy(); to.shadow.destroy(); }
@@ -279,8 +321,15 @@
     v.cloudFar = sc.add.tileSprite(L.W / 2, 14, L.W, 40, 'atlas', 'cloud_far').setDepth(-900); v.root.add(v.cloudFar);
     v.cloudBase = add(L.W / 2, L.horizon - 19, 'cloud_base_' + artKey, -800);
     if (artKey === 'w' && v.cloudBase.frame.width > L.W){ v.cloudBase.setOrigin(0, 0.5).setX(-Math.floor((v.cloudBase.frame.width - L.W) / 2)).setCrop(Math.floor((v.cloudBase.frame.width - L.W) / 2), 0, L.W, 40); }
+    // THE ESCAPE LANE: the break in the storm wall over the road's vanishing point - a column of cream-mint light rising from
+    // the horizon (over the cloud base, behind the ground) and its glow on the road's far end (over the road plate).  Both are
+    // additive; alpha follows the chase's progress (faint from the start = the visible goal, a bloom at the WIN payoff)
+    v.lane = add(L.W / 2, L.horizon, 'lane_glow', -780).setOrigin(0.5, 14 / 26).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.2);
     v.field = plate('field_' + artKey, L.horizon, L.H - L.horizon + 1, -700);
     v.road = plate('road_' + artKey, L.horizon, L.H - L.horizon + 1, -690);
+    v.lane2 = add(L.W / 2, L.horizon + 1, 'lane_glow', -685).setOrigin(0.5, 14 / 26).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.2).setScale(0.8, 0.7);
+    v.shafts = sc.add.graphics().setDepth(-770);                     // light shafts from the gap down the road (progress)
+    v.skyLit = add(0, 0, 'flash', -850).setOrigin(0, 0).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);   // the WIN payoff: the sky lightens (additive)
     if (artKey === 'p' && L.extraGround > 0){
       // the authored portrait plates are 174 rows (horizon .. base row 276 / 294); the nearest rows tile on beneath them
       var baseBottom = L.horizon + 174;
@@ -300,6 +349,7 @@
     v.van = add(0, 0, 'van_straight', 1000).setOrigin(0.5, 1);
     // POLISH (D5): the dish glow - a mint bloom (additive) over the roof dish that lights when DROP is ready: the dish IS the launch
     v.dish = add(0, 0, 'dish_glow', 1050).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
+    v.beacon = add(0, 0, 'beacon_glow', 1051).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);   // the beacon halo: 3 Hz idle on the title, strobe under boost
     v.spray = [];
     for (var i = 0; i < 40; i++){ var p = add(0, 0, 'spray', 3000).setVisible(false).setTint(0xdfe9f5); p.vx = 0; p.vy = 0; p.life = 0; v.spray.push(p); }
     v.pops = [];
@@ -361,6 +411,7 @@
       h.dropT = new BmText(sc, 0, 0, 'DROP', 1, 0xf4f6f8, 5000); h.boostT = new BmText(sc, 0, 0, 'BOOST', 1, 0xf4f6f8, 5000);
     }
     h.tick = sc.add.graphics().setDepth(5002);
+    h.prog = sc.add.graphics().setDepth(5000);                       // the chase's progress under the timer (the road to the gap)
     h.over = null;
     positionHud(sc);
   }
@@ -385,10 +436,26 @@
   function syncView(sc, timeMs, force){
     var L = sc.L, v = sc.view, s = sc.sim, t = s.t;
     if (!v) return;
-    var fx = sc.fxOn;
+    var fx = sc.fxOn && !(sc.payoff && (sc.vt - sc.payoff.t0) / sc.payoff.dur > 0.45);   // the payoff: the rain stops as the sky clears
     v.rainFar.setVisible(fx); v.rainNear.setVisible(fx);
     if (fx){ v.rainFar.tilePositionY += 6; v.rainNear.tilePositionY += 10; v.rainFar.tilePositionX -= 1.2; v.rainNear.tilePositionX -= 2; }
     v.cloudFar.tilePositionX += 0.08;
+    // --- the escape lane: alpha follows the progress; the payoff blooms it and lightens the sky ---
+    var pg = s.demo ? 0 : s.progress(), pk = sc.payoff ? clamp((sc.vt - sc.payoff.t0) / sc.payoff.dur, 0, 1) : 0;
+    var laneA = sc.state === 'title' ? 0.26 : (0.2 + 0.72 * Math.pow(pg, 1.6)) * (1 - pk) + pk * 0.8;
+    var laneS = 1 + 0.45 * pg + 1.3 * pk;
+    v.lane.setAlpha(Math.min(1, laneA)).setScale(laneS * (1 + 0.8 * pk), 0.6 * laneS * (1 + 0.3 * pk));
+    v.lane2.setAlpha(Math.min(1, laneA * (s.demo ? 0.8 : 0.9))).setScale(0.8 * laneS * (1 + 0.8 * pk), 0.7 * laneS);
+    v.shafts.clear();
+    if (!RM && (pg > 0.08 || pk > 0) && sc.fxOn){
+      var sa = (0.04 + 0.09 * pg) * (1 - pk) + 0.16 * pk, sw = 14 + 30 * pg + 40 * pk;
+      for (var sh = -2; sh <= 2; sh++){
+        var xa = L.W / 2 + sh * sw * 0.45, ya = L.horizon - 14 * laneS;
+        v.shafts.fillStyle(0xf4eedc, sa * (1 - Math.abs(sh) * 0.25)); v.shafts.fillTriangle(Math.round(L.W / 2 + sh * 3), Math.round(ya), Math.round(xa - sw * 0.22), L.horizon + 18 + Math.abs(sh) * 6, Math.round(xa + sw * 0.22), L.horizon + 18 + Math.abs(sh) * 6);
+      }
+    }
+    if (pk > 0 && sc.fxOn){ v.skyLit.setVisible(true).setPosition(0, 0).setDisplaySize(L.W, L.horizon + 4).setTint(0xfdf6e4).setAlpha(0.3 * Math.min(1, pk * 1.4)); }
+    else if (v.skyLit) v.skyLit.setVisible(false);
     // --- camera pan (smoothed, view-only) ---
     CAM.u += (camTarget(s.u) - CAM.u) * Math.min(1, 6 * STEP);
     if (Math.abs(CAM.u) < 0.002) CAM.u = 0;
@@ -406,8 +473,14 @@
     var hk = sc.hitT > 0 ? sc.hitT / 0.7 : 0;
     var knock = hk > 0 ? Math.sin(hk * Math.PI * 5) * 8 * hk : 0;
     vx += Math.round(knock); vy += hk > 0.78 ? -2 : 0;
-    v.van.setTexture('atlas', sc.vanFlashT > 0 ? 'van_hit' : sc.steerState < 0 ? 'van_left' : sc.steerState > 0 ? 'van_right' : 'van_straight');
+    // the title state of the van: lights on (hot beacon, lit tail lights), a gentle bob on the wet road
+    var titleState = sc.state === 'title';
+    if (titleState){ vy += Math.round(Math.sin(timeMs / 700)); }
+    v.van.setTexture('atlas', sc.vanFlashT > 0 ? 'van_hit' : titleState ? 'van_title' : sc.steerState < 0 ? 'van_left' : sc.steerState > 0 ? 'van_right' : 'van_straight');
     v.van.setPosition(vx, vy).setScale(vs);
+    v.beacon.setPosition(vx - Math.round(8 * vs), vy - Math.round(65 * vs)).setScale(vs / 0.75 * (titleState ? 1.3 : 1)).setAlpha(titleState ? 0.95 : 0.8)
+      .setVisible(fx && (titleState || s.boostT > 0));
+    if (titleState) v.beacon.setAlpha(0.62 + 0.33 * (0.5 + 0.5 * Math.sin(timeMs / 150)));
     var blink = s.invuln > 0 && Math.floor(timeMs / 80) % 2 === 0;
     v.van.setAlpha(blink ? 0.35 : 1);
     v.van.setTint(sc.vanFlashT > 0 ? 0xffffff : hk > 0.35 ? 0xffc4b4 : 0xffffff);   // the flash stays white; the warm damage tint follows it
@@ -475,7 +548,7 @@
   function drawDashes(sc){
     var L = sc.L, g = sc.view.dashG, s = sc.sim;
     g.clear();
-    var period = 6, z0 = s.xcam;
+    var period = 6, z0 = s.xcam + (sc.scrollX || 0);
     var k0 = Math.floor((z0 + 2) / period), k1 = Math.ceil((z0 + 70) / period);
     for (var k = k0; k <= k1; k++){
       var zNearW = k * period, zFarW = k * period + 3;           // 3 m dash, 3 m gap
@@ -493,7 +566,7 @@
   function drawFurrows(sc){
     var L = sc.L, g = sc.view.furrows, s = sc.sim;
     g.clear();
-    var period = 8, z0 = s.xcam;
+    var period = 8, z0 = s.xcam + (sc.scrollX || 0);
     for (var k = Math.floor((z0 + 4) / period); k * period - z0 < 80; k++){
       var z = k * period - z0; if (z < 3) continue;
       var d = zToD(z), d2 = zToD(z + 1.2);
@@ -518,7 +591,7 @@
     return 1 - k;
   }
   function drawScenery(sc){
-    var L = sc.L, v = sc.view, s = sc.sim, z0 = s.xcam;
+    var L = sc.L, v = sc.view, s = sc.sim, z0 = s.xcam + (sc.scrollX || 0);
     // generate ahead
     while (v.sceneryZ < z0 + 70){
       v.sceneryZ += 1;
@@ -613,7 +686,7 @@
       // once its contact is on the bottom row the funnel is past the camera and outside the kill footprint: it fades from that
       // moment (over the next 0.2 of depth, ~0.2 s) while its column slides off the side, so it never stands over the road as a
       // second wall next to the next threat
-      var passA = 1 - 0.85 * clamp((d - L.dBottom) / 0.2, 0, 1);
+      var passA = (1 - 0.85 * clamp((d - L.dBottom) / 0.2, 0, 1)) * (sc.payoff ? 1 - clamp((sc.vt - sc.payoff.t0) / sc.payoff.dur * 1.4, 0, 1) : 1);   // the payoff: the storm recedes behind the van
       // G.scl = the vertical scale (height from the contact row up into the wall); G.sx = the horizontal scale (POLISH D4:
       // capped so the cloud-wide top fills at most 40% of the canvas - a near funnel stays a funnel, never a wall)
       var G = funnelGeom(sc, L, x, y, dd, tn.tier), scl = G.scl, sx = G.sx, lod = G.lod, topY = G.topY;
@@ -665,9 +738,11 @@
       }
       seen[h.id] = true;
       var x = Math.round(p.x), y = Math.round(p.y), fall = clamp(h.age / SC.HAIL_FALL_S, 0, 1);
-      var pulse = 0.55 + 0.45 * Math.sin(timeMs / (260 - 160 * fall));
+      var pulse = (0.55 + 0.45 * Math.sin(timeMs / (260 - 160 * fall))) * (sc.payoff ? 1 - clamp((sc.vt - sc.payoff.t0) / 0.5, 0, 1) : 1);
+      if (sc.payoff && pulse <= 0.02){ o.g.clear(); o.stone.setVisible(false); o.shadow.setVisible(false); o.ring.setVisible(false); seen[h.id] = true; continue; }
+      o.stone.setVisible(true); o.shadow.setVisible(true);
       // the telegraph (drawn ABOVE the van and the funnels): a crisp target ring that grows as the stone falls, a fall line, the stone
-      var rx = Math.round(12 * scl * (0.8 + 0.5 * fall)), ry = Math.max(2, Math.round(rx * 0.4));
+      var rx = Math.max(5, Math.round(12 * scl * (0.8 + 0.5 * fall))), ry = Math.max(2, Math.round(rx * 0.4));
       var colr = fall > 0.7 ? 0xffd0c0 : 0xffffff;
       o.g.clear();
       // the stone's shadow grows on the road as it falls (the link between the ring and the stone) + an amber centre mark
@@ -761,12 +836,13 @@
   }
 
   // ---------------- fx (pops, splashes, pulses) ----------------
-  Seq.prototype.pop = function (x, y, str, color){
+  Seq.prototype.pop = function (x, y, str, color, scale, dur){
     if (!this.view) return;
     // POLISH (A1): the popup is OUTLINED - four dark copies one pixel out around the lit text, so 'DIRECT +80' reads over a funnel
-    var L = this.L, py = clamp(y, 60, L.H - 12), px = clamp(x, 40, L.W - 40);           // never under the HUD band nor off the bottom edge
-    var t = new BmText(this, Math.round(px), Math.round(py), str, 1, color, 5101).setAlign('center').setOutline();
-    this.fx.push({ kind: 'pop', t: this.vt, dur: 0.9, obj: t, x: px, y: py });
+    // scale 2 / longer life = the director's banners (HAIL WAVE!, THE GAP! GO!) at the play area's bottom edge
+    var L = this.L, sc2 = scale || 1, py = clamp(y, 60, L.H - 6 * sc2 - 2), px = clamp(x, 40, L.W - 40);   // never under the HUD band nor off the bottom edge
+    var t = new BmText(this, Math.round(px), Math.round(py), str, sc2, color, 5101).setAlign('center').setOutline();
+    this.fx.push({ kind: 'pop', t: this.vt, dur: dur || 0.9, obj: t, x: px, y: py });
   };
   function destroyFxObj(f){
     if (f.kind === 'flash'){ if (f.obj) f.obj.setVisible(false); f.obj = null; }   // the lightning glow is the view's own image: hide, never destroy
@@ -860,18 +936,28 @@
     for (var i = 0; i < 3; i++) h.hearts[i].setTexture('atlas', i < s.lives ? 'heart' : 'heart_off');
     var scoreStr = String(Math.min(99999, s.score)).padStart(5, '0');
     if (scoreStr !== h.score.str) h.score.set(scoreStr);
-    var mphStr = Math.round(s.v * 14) + ' MPH';                     // cruise 56 / throttle 70 / brake 35 / boost 90-112 (arcade miles, as the old build)
-    if (mphStr !== h.mph.str) h.mph.set(mphStr, s.boostT > 0 ? 0xffd23f : 0xbfe8ff);
+    var mphStr = (sc.payoff ? 90 : Math.round(s.v * 14)) + ' MPH';   // cruise 56 / throttle 70 / brake 35 / boost 90-112 (arcade miles, as the old build); the payoff: floored
+    if (mphStr !== h.mph.str) h.mph.set(mphStr, (s.boostT > 0 || sc.payoff) ? 0xffd23f : 0xbfe8ff);
     var tl = Math.max(0, Math.ceil(SC.CHASE_TIME - s.t)), m = Math.floor(tl / 60), ss = tl % 60;
     var tstr = m + ':' + String(ss).padStart(2, '0');
-    if (tstr !== h.timer.str) h.timer.set(tstr, tl <= 15 ? 0xff6a5a : 0xbfe8ff);
+    if (tstr !== h.timer.str || !!h.timer.payoff !== !!sc.payoff){ h.timer.payoff = !!sc.payoff; h.timer.set(tstr, sc.payoff ? 0xffd23f : tl <= 15 ? 0xff6a5a : 0xbfe8ff); }
+    // the chase's progress: a 40 px bar under the timer, filling mint toward the gap (red-white in the last 15 s)
+    if (h.prog && !s.demo){
+      var g0 = h.prog; g0.clear();
+      var bx = Math.round(L.W / 2 - 20), by = 23, pgr = s.progress(), hot = tl <= 15;
+      g0.fillStyle(0x0f0d18, 1); g0.fillRect(bx, by, 40, 4);                                  // the track
+      g0.fillStyle(0x3a3d6e, 1); g0.fillRect(bx, by, 40, 1); g0.fillRect(bx, by + 3, 40, 1);   // lit rails
+      g0.fillStyle(sc.payoff ? 0x9ff0d2 : hot ? ((timeMs / 250 | 0) % 2 ? 0xff6a5a : 0xffd23f) : 0x9ff0d2, 1); g0.fillRect(bx + 1, by + 1, Math.max(1, Math.round(38 * (sc.payoff ? 1 : pgr))), 2);   // the van's progress
+      g0.fillStyle(0xf4eedc, 1); g0.fillRect(bx + 38, by + 1, 2, 2);                           // the gap at the end of the road
+      g0.lineStyle(1, 0x6e6a9e, 1); g0.strokeRect(bx - 0.5, by - 0.5, 41, 5);
+    }
     // radar: top-down, up = ahead, the van at the lower third, 40 m range
     h.sweep.setRotation(timeMs / 1000 * 1.6 % (Math.PI * 2));
     var R = 20, cx = 0, cy = 8;
     var blips = [], n = 0;
     // top-down corridor: 1 u = 11 px across, metres ahead of the van's row = up at 0.55 px/m
     var addBlip = function (u, zrel, color, size, bright){ blips.push({ x: cx + u * 11, y: cy - (zrel - 16) * 0.55, color: color, size: size, bright: bright }); };
-    for (var i = 0; i < s.tornadoes.length; i++){ var tn = s.tornadoes[i]; addBlip(tn.u, tn.x - s.xcam, tn.state === 'active' ? 0xff4d3a : 0xffd23f, 1 + tn.tier * 0.4, tn.state === 'active'); }
+    for (var i = 0; i < s.tornadoes.length; i++){ var tn = s.tornadoes[i]; if (tn.x - s.xcam < s.gap - 4) continue; addBlip(tn.u, tn.x - s.xcam, tn.state === 'active' ? 0xff4d3a : 0xffd23f, 1 + tn.tier * 0.4, true); }
     for (i = 0; i < s.hails.length; i++){ var hl = s.hails[i]; addBlip(hl.u, hl.x - s.xcam, 0xbfe8ff, 0.7, false); }
     for (i = 0; i < s.tokens.length; i++){ var tk = s.tokens[i]; addBlip(tk.u, tk.x - s.xcam, tk.kind === 'balloon' ? 0x38b6e0 : 0xffd23f, 0.7, false); }
     for (i = 0; i < s.probes.length; i++){ var pb = s.probes[i]; addBlip(pb.u, pb.x - s.xcam, 0x35e0d0, 0.9, pb.state === 'armed' || pb.state === 'read'); }
@@ -911,9 +997,18 @@
         case 'touchdown': { var d = zToD(e.z), p = proj(L, this.findTornadoU(e.id) || 0, d); AU.play('touchdown', 0.7); this.burst(p.x, p.y, 6, 0xc6ae8a, 40); break; }
         case 'active': break;
         case 'hail-ring': break;
-        case 'pickup': { var pk = this.lastPos('token', e.id) || { x: L.W / 2, y: L.horizon + L.roadH * 0.8 }; AU.play(e.kind === 'balloon' ? 'balloon' : 'pickup', 0.7); this.pop(pk.x, pk.y - 22, '+' + e.pts, e.kind === 'balloon' ? 0x7ee7ff : 0xffd23f); this.burst(pk.x, pk.y - 10, 6, e.kind === 'balloon' ? 0x7ee7ff : 0xffd23f, 50); break; }
+        case 'pickup': { var pk = this.lastPos('token', e.id) || { x: L.W / 2, y: L.horizon + L.roadH * 0.8 }, pv0 = this.vanPos();
+          // the pop rises clear of the van's roof gear and the dish glow: higher, and to the side away from the van's centre
+          var away = pk.x >= pv0.x ? 1 : -1, far = Math.abs(pk.x - pv0.x) < 30;
+          AU.play(e.kind === 'balloon' ? 'balloon' : 'pickup', 0.7);
+          this.pop(pk.x + (far ? away * 30 : 0), pk.y - 40, '+' + e.pts, e.kind === 'balloon' ? 0x7ee7ff : 0xffd23f);
+          this.burst(pk.x, pk.y - 10, 6, e.kind === 'balloon' ? 0x7ee7ff : 0xffd23f, 50); break; }
         case 'lightning': this.lightning(); break;
-        case 'HIT': { AU.play(e.by === 'hail' ? 'hailHit' : 'hit', 0.85); var pv = this.vanPos(); this.pop(pv.x, pv.y - 70, 'OUCH!', 0xff6b5e); this.burst(pv.x, pv.y - 30, 10, 0xffd23f, 80); if (!RM) this.cameras.main.shake(200, 0.006); this.hitstop = 0.06; this.hitT = 0.7; this.vanFlashT = 0.1;
+        // the director's banners sit at the play area's bottom edge (the near road), never over the horizon where the threats are read
+        case 'wave': { AU.play('warn', 0.7); this.pop(L.W / 2, L.H - 8, 'HAIL WAVE!', 0xbfe8ff, 2, 1.4); break; }
+        case 'pair': { AU.play('warn', 0.6); break; }
+        case 'clearing': { AU.play('probeArm', 0.5); this.pop(L.W / 2, L.H - 8, 'THE GAP! GO!', 0x9ff0d2, 2, 1.6); break; }   // the last 4 s: nothing new spawns
+        case 'HIT': { AU.play(e.by === 'hail' ? 'hailHit' : 'hit', 0.85); var pv = this.vanPos(); this.pop(pv.x, pv.y - 70, 'OUCH!', 0xff6b5e, 1, 0.75); this.burst(pv.x, pv.y - 30, 10, 0xffd23f, 80); if (!RM) this.cameras.main.shake(200, 0.006); this.hitstop = 0.06; this.hitT = 0.7; this.vanFlashT = 0.1;
           // POLISH (D8): the damage flash is a red EDGE vignette (four bands, brightest at the frame edge) over a light warm
           // wash - a uniform tint alone read as sky colour, not as a hit
           var vg = this.add.rectangle(0, 0, L.W, L.H, 0xff3020, 0.18).setOrigin(0, 0).setDepth(4500);
@@ -925,12 +1020,15 @@
         case 'probe-land': { var d = zToD(e.z), p = proj(L, e.u, d); AU.play('probeLand', 0.8); this.splashAt(p.x, p.y, clamp(d, 0.3, 1.15)); this.burst(p.x, p.y, 5, 0xc6ae8a, 40); break; }
         case 'probe-armed': AU.play('probeArm', 0.7); break;
         case 'lock': { this.lockAt = s.t; AU.play('lock', 0.8); break; }       // the lock pulse; the chirp lands on confirm (0.12 s later in the script)
-        case 'confirm': { var pp = this.probePos(e.id) || { x: L.W / 2, y: L.H - 20 }; AU.play('confirm', 0.9); this.pulseToRadar(pp.x, pp.y - 10); this.pop(Math.min(L.W - 36, pp.x + 46), pp.y - 46, (e.read === 'direct' || e.dmin <= 3.5 ? 'DIRECT +' : 'DATA +') + e.pts, 0x9ffff2); this.burst(pp.x, pp.y - 10, 10, 0x35e0d0, 60); if (s.score > this.hi){ this.hi = s.score; this.saveHi(); } break; }
+        case 'confirm': { var pp = this.probePos(e.id) || { x: L.W / 2, y: L.H - 20 }; AU.play('confirm', 0.9); this.pulseToRadar(pp.x, pp.y - 10); this.pop(Math.min(L.W - 36, pp.x + 46), pp.y - 46, (e.read === 'direct' || e.dmin <= 3.5 ? 'DIRECT +' : 'DATA +') + e.pts, 0x9ffff2); this.burst(pp.x, pp.y - 10, 10, 0x35e0d0, 60); if (s.score > this.hi && this.state !== 'seq'){ this.hi = s.score; this.saveHi(); } break; }   // the self-test never writes the save
         case 'probe-quiet': AU.play('quiet', 0.6); break;
         case 'boost': { AU.play('boost', 0.9); var pv = this.vanPos(); this.burst(pv.x, pv.y - 4, 8, 0xffd23f, 70); break; }
         case 'probe-denied': case 'boost-denied': AU.play('denied', 0.5); break;
-        case 'win': AU.play('win', 0.9); this.showOver(true); break;
-        case 'lose': AU.play('lose', 0.9); if (!RM) this.cameras.main.shake(300, 0.008); this.showOver(false); break;
+        // the run ends when it ends: the sim stops, the view plays the payoff (1.6 s of escape) or the roll-out (1.0 s), then the results
+        case 'win': { this.overAt = this.vt; this.overWon = true; this.startPayoff();
+          var pvw = this.vanPos(); AU.play('win', 0.9); this.pop(pvw.x, pvw.y - 78, 'SAFE! +100', 0x9ff0d2); this.burst(pvw.x, pvw.y - 30, 14, 0x9ff0d2, 90); this.burst(pvw.x, pvw.y - 30, 8, 0xffd23f, 70);
+          if (!RM) this.cameras.main.flash(150, 255, 250, 236); break; }
+        case 'lose': AU.play('lose', 0.9); if (!RM) this.cameras.main.shake(300, 0.008); this.overAt = this.vt; this.overWon = false; break;
       }
     }
     this.evIdx = i;
@@ -951,25 +1049,75 @@
     var self2 = this; this.time.delayedCall(320, function (){ AU.play('thunder', 0.7); });
   };
   Seq.prototype.saveHi = function (){ try { localStorage.setItem(SAVE_KEY, String(this.hi)); } catch (e){} };
-  Seq.prototype.showOver = function (won){
+  Seq.prototype.startPayoff = function (){
+    // THE PAYOFF: the van reaches the gap - the lane blooms, the sky lightens, the rain stops, the road rushes, a warm flash
+    this.payoff = { t0: this.vt, dur: 1.6 };
+    startPayoffFx(this);
+  };
+  function startPayoffFx(sc){
+    if (!sc.payoff || !sc.view) return;
+    if (sc.view.skyLit) sc.view.skyLit.setVisible(true);
+    sc.scrollX = 0;
+  }
+  Seq.prototype.showResults = function (won){
     if (this.overShown) return; this.overShown = true;
-    if (this.sim.score > this.hi){ this.hi = this.sim.score; this.saveHi(); }
+    document.body.classList.add('over');
+    this.clearFx();                                                     // the banners / pops of the last second do not linger under the dim
+    var newBest = this.state !== 'seq' && this.sim.score > (this.runHi0 || 0) && this.sim.score > 0;
+    if (this.state !== 'seq' && this.sim.score > this.hi){ this.hi = this.sim.score; this.saveHi(); }
     AU.stopEngine();
-    var L = this.L, s = this.sim;
-    var pw = L.key === 'p' || L.key === 'pp' ? 150 : 220, ph = L.key === 'p' || L.key === 'pp' ? 70 : 56;
-    // POLISH (D1/D2): the dim sits ABOVE the whole scene and HUD (depth 5500: over the actors 1000+, the fx 2500-4000 and the HUD
-    // 5000) and under the panel (6001/6002), so the end state darkens uniformly and the panel is the one lit thing.
-    // (It was at depth 0 - only the backdrop darkened while the van, the funnels and the HUD stayed bright.)
-    var dim = this.add.rectangle(0, 0, L.W, L.H, 0x0b0a16, 0.55).setOrigin(0.5).setPosition(L.W / 2, L.H / 2).setDepth(5500).setInteractive();
-    dim.on('pointerdown', function (pointer){ if (pointer && pointer.event && pointer.event.target !== root.game.canvas) return; root.GAME.replay(); });   // only a tap ON the canvas replays (the settings chip sits above it)
-    // POLISH (D1): the panel background is part of the panel's object list, so a restart destroys it with the text
-    // (it used to be orphaned at depth 6001 and covered the road for the whole next run)
-    var panel = this.add.rectangle(0, 0, pw, ph, 0x1a1d3a, 0.96).setStrokeStyle(1, 0x6e6a9e).setDepth(6001).setPosition(L.W / 2, L.H / 2);
-    var t1 = new BmText(this, L.W / 2, L.H / 2 - ph / 2 + 8, won ? 'STORM CHASED!' : 'BLOWN AWAY!', 2, won ? 0x9ff0d2 : 0xff6b5e, 6002).setAlign('center');
-    var t2 = new BmText(this, L.W / 2, L.H / 2 - 8, 'DATA ' + String(s.score).padStart(5, '0'), 2, 0xffd23f, 6002).setAlign('center');
-    var t3 = new BmText(this, L.W / 2, L.H / 2 + 10, 'BEST ' + String(this.hi).padStart(5, '0') + (s.score >= this.hi && s.score > 0 ? '!' : ''), 1, 0xf4f6f8, 6002).setAlign('center');   // a new best: the mark sits tight on the digits (a space read as stray)
-    var t4 = new BmText(this, L.W / 2, L.H / 2 + ph / 2 - 10, padMode() ? 'PRESS A TO REPLAY' : 'TAP OR ENTER TO REPLAY', 1, 0x8c86c4, 6002).setAlign('center');
-    this.view.hud.over = [t1, t2, t3, t4, dim, panel];
+    var L = this.L, s = this.sim, seq = this.state === 'seq', pad = padMode(), portrait = !L.landscape;
+    var pw = portrait ? 164 : 236, ph = portrait ? 110 : 90, px0 = Math.round(L.W / 2 - pw / 2), py0 = Math.round(L.H / 2 - ph / 2);
+    var objs = [], self = this;
+    // the dim sits ABOVE the whole scene and HUD (depth 5500) and under the panel (6001/6002): the panel is the one lit thing
+    var dim = this.add.rectangle(0, 0, L.W, L.H, 0x0b0a16, 0.55).setOrigin(0.5).setPosition(L.W / 2, L.H / 2).setDepth(5500);
+    // the panel: an indigo instrument plate (the end panel's geometry) with a bezel - cream outer line, a darker inner line, corner ticks
+    var panel = this.add.graphics().setDepth(6001);
+    panel.fillStyle(0x1a1d3a, 0.97); panel.fillRect(px0, py0, pw, ph);
+    panel.lineStyle(1, 0x6e6a9e, 1); panel.strokeRect(px0 + 0.5, py0 + 0.5, pw - 1, ph - 1);
+    panel.lineStyle(1, 0x3a3d6e, 1); panel.strokeRect(px0 + 2.5, py0 + 2.5, pw - 5, ph - 5);
+    panel.lineStyle(1, 0x8c86c4, 1);                                 // the bezel's corner ticks (the border's own colour: a frame, never selection handles)
+    [[px0, py0, 1, 1], [px0 + pw - 1, py0, -1, 1], [px0, py0 + ph - 1, 1, -1], [px0 + pw - 1, py0 + ph - 1, -1, -1]].forEach(function (c){ panel.lineBetween(c[0], c[1], c[0] + c[2] * 5, c[1]); panel.lineBetween(c[0], c[1], c[0], c[1] + c[3] * 5); });
+    objs.push(dim, panel);
+    function row(str, scale, color, x, y, align){ var t = new BmText(self, x, y, str, scale, color, 6002).setAlign(align || 'left'); objs.push(t); return t; }
+    var cx = L.W / 2, y = py0 + 8, pad2 = 10;
+    var title = seq ? (won ? 'SEQ 01 - STORM CHASED!' : 'SEQ 01 - BLOWN AWAY!') : (won ? 'STORM CHASED!' : 'BLOWN AWAY!');
+    row(title, 2, won ? 0x9ff0d2 : 0xff6b5e, cx, y, 'center');
+    y += 15;
+    var sub = seq ? 'THE FIXED SCRIPT - LIVE INPUT TAKES OVER' : (won ? 'THE SKY CLEARS - YOU MADE IT' : 'THE TWISTER GOT THE VAN');
+    row(sub, 1, 0xb8b2e0, cx, y, 'center');
+    var scoreStr = String(Math.min(99999, s.score)).padStart(5, '0'), bestStr = String(Math.min(99999, this.hi)).padStart(5, '0');
+    var tl = Math.max(0, Math.min(75, Math.ceil(s.t))), tstr = Math.floor(tl / 60) + ':' + String(tl % 60).padStart(2, '0');
+    var R = { title: title, sub: sub, score: scoreStr, best: bestStr, locked: String(s.probesLocked), time: tstr, won: won, newBest: newBest };
+    if (portrait){
+      var lx = px0 + pad2, rx = px0 + pw - pad2;
+      y += 12; row('DATA', 1, 0xffb14e, lx, y + 5); row(scoreStr, 2, 0xffd23f, rx, y, 'right');
+      y += 16; row(newBest ? 'NEW BEST!' : 'BEST', 1, newBest ? 0x9ff0d2 : 0xb8b2e0, lx, y); row(bestStr, 1, 0xf4f6f8, rx, y, 'right');
+      y += 10; row('PROBES LOCKED', 1, 0xb8b2e0, lx, y); row(String(s.probesLocked), 1, 0x35e0d0, rx, y, 'right');
+      y += 10; row('SURVIVED', 1, 0xb8b2e0, lx, y); row(tstr, 1, 0xbfe8ff, rx, y, 'right');
+      y = py0 + ph - 24;
+    } else {
+      var lx2 = px0 + pad2, rx2 = px0 + 110, lx3 = px0 + 126, rx3 = lx3 + 70;
+      y += 12; row('DATA', 1, 0xffb14e, lx2, y + 5); row(scoreStr, 2, 0xffd23f, rx2, y, 'right');
+      row('PROBES LOCKED', 1, 0xb8b2e0, lx3, y + 5); row(String(s.probesLocked), 1, 0x35e0d0, rx3, y + 5, 'left');
+      y += 18; row(newBest ? 'NEW BEST!' : 'BEST', 1, newBest ? 0x9ff0d2 : 0xb8b2e0, lx2, y); row(bestStr, 1, 0xf4f6f8, rx2, y, 'right');
+      row('SURVIVED', 1, 0xb8b2e0, lx3, y); row(tstr, 1, 0xbfe8ff, rx3, y, 'left');
+      y = py0 + ph - 24;
+    }
+    var prompt = seq ? (pad ? 'PRESS A TO REPLAY' : 'TAP OR ENTER TO REPLAY') : (pad ? 'PRESS A TO PLAY AGAIN' : 'TAP OR ENTER TO PLAY AGAIN');
+    var pt = row(prompt, 1, 0xf4f6f8, cx, y, 'center');
+    R.prompt = prompt;
+    // the TITLE chip: a tappable route back to the title (keyboard T / ESC, pad B)
+    var cy = y + 10, cw = 5 * 5 + 8, chg = this.add.graphics().setDepth(6001);
+    var chx = px0 + pad2;
+    chg.fillStyle(0x262a4e, 1); chg.fillRect(chx, cy - 2, cw, 10); chg.lineStyle(1, 0x8c86c4, 1); chg.strokeRect(chx + 0.5, cy - 1.5, cw - 1, 9);
+    objs.push(chg);
+    row('TITLE', 1, 0xf4eedc, chx + 4, cy);
+    this.titleChip = { x: chx - 2, y: cy - 4, w: cw + 4, h: 14 };
+    row(seq ? 'FIXED SEED ' + SC.SEED : 'SEED ' + this.seed, 1, 0x5a5e9a, px0 + pw - pad2, cy, 'right');
+    this.view.hud.over = objs;
+    this.results = R;
+    this.resultPrompt = pt;
     this.overDim = dim;
   };
   Seq.prototype.clearOver = function (){
@@ -994,20 +1142,48 @@
   Seq.prototype.goLive = function (){
     if (!this.live){ this.live = true; this.sim.script = null; }
   };
-  Seq.prototype.press = function (btn){
-    if (this.paused){ this.setPaused(false); return; }
-    if (this.sim.over){ this.replay(); return; }
-    this.goLive(); this.sim.press(btn);
+  // ---- the shell's transitions ----
+  Seq.prototype.resetRunState = function (sim, state){
+    this.live = false; this.overShown = false; this.overAt = -1; this.overWon = false; this.payoff = null; this.scrollX = 0;
+    this.clearOver(); this.clearFx(); hideTitle(this);
+    this.sim = sim; this.state = state; this.evIdx = 0; this.acc = 0; this.hitstop = 0; this.hitT = 0; this.vanFlashT = 0; this.steerState = 0; this.lockAt = -1;
+    this.paused = false; document.body.classList.remove('paused'); document.body.classList.remove('over');
+    document.body.classList.toggle('title', state === 'title');
+    this.titleChip = null; this.results = null; this.resultPrompt = null;
+    this.runHi0 = this.hi;                                              // the best before this run: NEW BEST! is judged against it
   };
-  Seq.prototype.replay = function (){
-    this.live = false; this.overShown = false;
-    this.clearOver();                                                   // POLISH (D1): texts + dim + background, together
-    this.clearFx();
-    this.sim = new SC.Sim(SC.SEED, SC.SCRIPT); this.evIdx = 0; this.acc = 0; this.hitstop = 0; this.hitT = 0; this.vanFlashT = 0;
-    this.paused = false; document.body.classList.remove('paused');
-    if (this.view){ destroyView(this); buildView(this); refreshDeckIcons(); }
+  Seq.prototype.startRun = function (force){
+    if (!force && this.state === 'play' && !this.sim.over) return;
+    this.resetRunState(new SC.Sim(this.seed, null), 'play');
+    this.live = true;
+    setHudVisible(this, true);
+    AU.startEngine(); AU.setEngine(this.sim.v, false, true); AU.play('resume', 0.5);
+    if (!RM) this.cameras.main.flash(140, 244, 238, 220);                 // a warm blink: the chase begins
+  };
+  Seq.prototype.startSeq = function (){
+    this.resetRunState(new SC.Sim(SC.SEED, SC.SCRIPT), 'seq');
+    setHudVisible(this, true);
     AU.startEngine(); AU.play('resume', 0.4);
   };
+  Seq.prototype.toTitle = function (){
+    this.resetRunState(new SC.Sim(this.seed, null, { demo: true }), 'title');
+    setHudVisible(this, false); showTitle(this);
+    this.hi = 0; try { this.hi = parseInt(localStorage.getItem(SAVE_KEY) || '0', 10) || 0; } catch (e){}   // a save written elsewhere (the hub) shows at once
+    AU.stopEngine();
+    if (!RM) this.cameras.main.flash(160, 10, 8, 20);
+  };
+  Seq.prototype.press = function (btn){
+    if (this.state === 'title'){ this.startRun(); return; }
+    if (this.paused){ this.setPaused(false); return; }
+    if (this.sim.over){ if (!this.overShown) return; if (btn === 'B') this.toTitle(); else if (this.state === 'seq') this.startSeq(); else this.startRun(); return; }
+    this.goLive(); this.sim.press(btn);
+  };
+  Seq.prototype.togglePause = function (){
+    if (this.state === 'title'){ this.startRun(); return; }
+    if (this.sim.over){ if (this.overShown){ if (this.state === 'seq') this.startSeq(); else this.startRun(); } return; }
+    this.setPaused(!this.paused);
+  };
+  Seq.prototype.replay = function (force){ if (this.state === 'seq') this.startSeq(); else this.startRun(true); };   // R / the harness: a restart from anywhere
   Seq.prototype.seek = function (t){
     // test harness: rebuild the sim with the script and step to t; replay the last 1.2 s of events so pops show
     var s = new SC.Sim(SC.SEED, SC.SCRIPT);
@@ -1015,14 +1191,27 @@
     this.sim = s; this.live = false; this.overShown = false; this.paused = false; this.hitstop = 0; this.acc = 0; this.hitT = 0; this.vanFlashT = 0; this.vt = t;
     this.clearOver();
     this.clearFx();
+    this.state = 'seq'; this.overAt = -1; this.payoff = null; this.scrollX = 0;
+    document.body.classList.toggle('title', false); hideTitle(this); setHudVisible(this, true);
     // position every actor view first so event fx can find them, then replay events
     syncView(this, Math.round(t * 1000), true);
     this.consumeEvents(Math.max(0, t - 1.2));
-    if (s.over) this.showOver(s.over === 'WIN');
+    if (s.over){ this.overAt = 0; this.overWon = false; this.showResults(false); }
+    document.body.classList.remove('paused');
+  };
+  // test harness: a LIVE run of the full game stepped to t with a deterministic bot (SCSim.BOTS) and frozen for a frame
+  Seq.prototype.seekRun = function (t, botName, seed){
+    var s = new SC.Sim(seed == null ? this.seed : seed, null), bot = SC.BOTS[botName || 'skilled'] || SC.BOTS.none, mem = {}, guard = 0;
+    while (s.t < t && !s.over && guard++ < 20000){ var o = bot(s, mem); s.ix = o.x; s.iy = o.y; if (o.a) s.press('A'); if (o.b) s.press('B'); s.step(STEP); }
+    this.resetRunState(s, 'play'); this.live = true; this.acc = 0; this.hitstop = 0; this.hitT = 0; this.vanFlashT = 0; this.vt = t;
+    setHudVisible(this, true);
+    syncView(this, Math.round(t * 1000), true);
+    this.consumeEvents(Math.max(0, t - 1.2));
+    if (s.over){ this.overAt = 0; this.overWon = s.over === 'WIN'; this.showResults(this.overWon); }
     document.body.classList.remove('paused');
   };
   Seq.prototype.setPaused = function (on){
-    if (on === this.paused || this.sim.over) return;
+    if (on === this.paused || this.sim.over || this.state === 'title') return;
     this.paused = on;
     document.body.classList.toggle('paused', on);
     var el = document.getElementById('pauseOverlay');
@@ -1049,16 +1238,20 @@
       kb.on('keydown-S', function (){ sc.goLive(); sc.keys.down = true; }); kb.on('keyup-S', function (){ sc.keys.down = false; });
       kb.on('keydown-Z', function (){ sc.press('A'); }); kb.on('keydown-SPACE', function (){ sc.press('A'); });
       // POLISH (D7): Enter PAUSES and RESUMES a live run (the spec), and restarts only from the end panel
-      kb.on('keydown-ENTER', function (){ if (sc.sim.over){ sc.replay(); return; } sc.setPaused(!sc.paused); });
+      kb.on('keydown-ENTER', function (){ sc.togglePause(); });
       kb.on('keydown-X', function (){ sc.press('B'); }); kb.on('keydown-SHIFT', function (){ sc.press('B'); });
-      kb.on('keydown-P', function (){ sc.setPaused(!sc.paused); }); kb.on('keydown-ESC', function (){ sc.setPaused(!sc.paused); });
-      kb.on('keydown-R', function (){ sc.replay(); });
+      // P pauses; ESC pauses in play and returns to the title from the results
+      kb.on('keydown-P', function (){ if (sc.state !== 'title' && !sc.sim.over) sc.setPaused(!sc.paused); });
+      kb.on('keydown-ESC', function (){ if (sc.sim.over && sc.overShown){ sc.toTitle(); return; } if (sc.state !== 'title') sc.setPaused(!sc.paused); });
+      kb.on('keydown-R', function (){ if (sc.state !== 'title') sc.replay(); });
+      kb.on('keydown-T', function (){ if (sc.state !== 'title') sc.toTitle(); });
+      kb.on('keydown-ONE', function (){ sc.startSeq(); });              // the sequence-01 self-test
       kb.on('keydown-M', function (){ sc.toggleMute(); });
     }
     if (root.PAD){
       root.PAD.on('A', function (){ sc.press('A'); });
       root.PAD.on('B', function (){ sc.press('B'); });
-      root.PAD.on('START', function (){ sc.setPaused(!sc.paused); });
+      root.PAD.on('START', function (){ sc.togglePause(); });           // title: begins; results: again; play: pause
       root.PAD.on('connect', function (){ sc.relayout(); });
       root.PAD.on('disconnect', function (){ sc.clearHeld(); sc.relayout(); });
     }
@@ -1080,13 +1273,76 @@
         if (stepped) this.consumeEvents();
       }
     }
+    // the end: the payoff (WIN) or the roll-out (LOSE) plays out, then the results panel
+    if (this.sim.over && this.overAt >= 0){
+      var k = (this.vt - this.overAt) / (this.overWon ? 1.6 : 1.0);
+      if (!this.frozen && !this.paused){
+        if (this.overWon){ this.scrollX += 14 * dt * Math.min(1, k * 1.5); }                 // the escape: the road rushes into the light
+        else { this.scrollX += Math.max(0, this.sim.v * (1 - k)) * dt; }                       // blown away: the van rolls to a stop
+      }
+      if (!this.overShown && k >= 1) this.showResults(this.overWon);
+    }
     if (this.view){
       syncView(this, time);
       syncHud(this, time);
       AU.setEngine(this.sim.v, this.sim.boostT > 0, !this.paused && !this.frozen && !this.sim.over);
+      if (this.resultPrompt) this.resultPrompt.c.setAlpha(Math.floor(time / 450) % 2 ? 0.45 : 1);
+      if (this.titlePrompt) this.titlePrompt.c.setAlpha(Math.floor(time / 520) % 2 ? 0.4 : 1);
     }
-    var st = document.getElementById('status'); if (st) st.textContent = (this.live ? 'LIVE ' : 'REPLAY ') + this.sim.t.toFixed(1) + 's';
+    setStatusText(this);
   };
+  function setStatusText(sc){
+    var st = document.getElementById('status'); if (!st) return;
+    var s = sc.sim;
+    st.textContent = sc.state === 'title' ? 'TITLE - BEST ' + String(sc.hi).padStart(5, '0') : sc.state === 'seq' ? ((sc.live ? 'SEQ 01 LIVE ' : 'SEQ 01 REPLAY ') + s.t.toFixed(1) + 'S') : ((sc.paused ? 'PAUSED ' : 'LIVE ') + s.t.toFixed(1) + 'S');
+  }
+
+  // ---------------------------------------------------------------- THE TITLE (the attract drive)
+  // The world is the play view (the van arrives on the wet road under the supercell, two distant funnels, lightning, rain);
+  // the HUD is hidden; the logo sits in the sky in the HUD's bitmap type; the prompt on the road between the horizon and the
+  // van; the instructions under the van (portrait) or top-right in the sky (wide, where the deck owns the bottom corners).
+  function showTitle(sc){
+    var L = sc.L, portrait = !L.landscape, pad = padMode(), objs = sc.titleObjs = [], info = {};
+    function txt(str, scale, color, x, y, align, outline){ var t = new BmText(sc, x, y, str, scale, color, 5200).setAlign(align || 'center'); if (outline) t.setOutline(); objs.push(t); return t; }
+    function plate(x, y, w, h){ var g = sc.add.graphics().setDepth(5199); g.fillStyle(0x1a1d3a, 0.9); g.fillRect(Math.round(x - w / 2), Math.round(y), w, h); g.lineStyle(1, 0x3a3d6e, 1); g.strokeRect(Math.round(x - w / 2) + 0.5, Math.round(y) + 0.5, w - 1, h - 1); objs.push(g); return g; }
+    var cx = L.W / 2, hasSave = sc.hi > 0;
+    var promptStr = pad ? (hasSave ? 'PRESS A TO CONTINUE' : 'PRESS A TO START') : (hasSave ? 'TAP TO CONTINUE' : 'TAP TO START');
+    var logoScale = portrait ? 4 : (L.key === 'w' ? 4 : 3), lh = 6 * logoScale + 2;
+    if (portrait){
+      var top = Math.max(6, Math.min(14, L.horizon - 2 * lh - 30));
+      info.storm = txt('STORM', logoScale, 0xf4eedc, cx, top, 'center', true);
+      info.chaser = txt('CHASER', logoScale, 0xffd23f, cx, top + lh, 'center', true);
+      info.sub = txt('TAP ARCADE WEATHER UNIT', 1, 0xb8b2e0, cx, top + 2 * lh + 2, 'center', true);
+      var py = L.horizon + 24, pw2 = promptStr.length * 5 * 2 + 10;
+      plate(cx, py - 3, pw2, hasSave ? 28 : 13);
+      info.prompt = sc.titlePrompt = txt(promptStr, 2, 0xf4f6f8, cx, py, 'center');
+      if (hasSave) info.best = txt('BEST ' + String(sc.hi).padStart(5, '0'), 1, 0x9ff0d2, cx, py + 14, 'center');
+      var by = L.H - 46;                                             // above the gear chip's zone (bottom-left, 15 art px tall)
+      info.instr1 = txt('DODGE THE TWISTERS - READ THE RADAR', 1, 0xf4eedc, cx, by, 'center', true);
+      info.instr2 = txt(pad ? 'STICK DRIVE - A DROP - B BOOST - START PAUSE' : 'DRAG TO STEER - DROP A PROBE - BOOST', 1, 0xf4eedc, cx, by + 9, 'center', true);
+      info.credit = txt('A JIM CANTORE DESIGN - WOZNIAK REBUILD', 1, 0x8c86c4, cx, by + 20, 'center', true);
+    } else {
+      var top2 = Math.max(6, Math.min(8, L.horizon - 2 * lh - 24)), lx = 8;
+      info.storm = txt('STORM', logoScale, 0xf4eedc, lx, top2, 'left', true);
+      info.chaser = txt('CHASER', logoScale, 0xffd23f, lx, top2 + lh, 'left', true);
+      info.sub = txt('TAP ARCADE WEATHER UNIT', 1, 0xb8b2e0, lx, top2 + 2 * lh + 2, 'left', true);
+      var rx = L.W - 8;
+      info.instr1 = txt('DODGE THE TWISTERS - READ THE RADAR', 1, 0xf4eedc, rx, top2, 'right', true);
+      info.instr2 = txt(pad ? 'STICK DRIVE - A DROP - B BOOST - START PAUSE' : 'DRAG TO STEER - DROP A PROBE - BOOST', 1, 0xf4eedc, rx, top2 + 9, 'right', true);
+      info.credit = txt('A JIM CANTORE DESIGN - WOZNIAK REBUILD', 1, 0x8c86c4, rx, top2 + 20, 'right', true);
+      // wide: the plate sits on the near road BELOW the van (the play band is short; the van must stay whole)
+      var py2 = Math.min(L.H - (hasSave ? 32 : 17), L.horizon + L.roadH + 5), pw3 = promptStr.length * 5 * 2 + 10;
+      plate(cx, py2 - 3, pw3, hasSave ? 28 : 13);
+      info.prompt = sc.titlePrompt = txt(promptStr, 2, 0xf4f6f8, cx, py2, 'center');
+      if (hasSave) info.best = txt('BEST ' + String(sc.hi).padStart(5, '0'), 1, 0x9ff0d2, cx, py2 + 14, 'center');
+    }
+    info.promptStr = promptStr; info.hasSave = hasSave; info.pad = pad;
+    sc.titleInfo = info;
+  }
+  function hideTitle(sc){
+    if (sc.titleObjs){ sc.titleObjs.forEach(function (o){ if (o && o.destroy) o.destroy(); }); }
+    sc.titleObjs = null; sc.titlePrompt = null; sc.titleInfo = null;
+  }
 
   // ---------------------------------------------------------------- DOM: toolbar, deck, pause overlay
   function rng(a){ return function (){ a |= 0; a = a + 0x6D2B79F5 | 0; var t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
@@ -1116,7 +1372,8 @@
       // settings chip at the bottom-left of the play area; the same ids stay, so the test hooks and shortcuts are unchanged
       var tb = document.createElement('div'); tb.id = 'toolbar';
       tb.innerHTML = '<div id="settingsPanel">' +
-        '<button id="tbReplay" title="Replay sequence 01 (R)">REPLAY</button>' +
+        '<button id="tbTitle" title="Back to the title (T)">TITLE</button>' +
+        '<button id="tbReplay" title="Sequence 01 self-test: the fixed script (1)">REPLAY SEQUENCE</button>' +
         '<button id="tbDebug" title="Debug overlay: projection rows, hit footprints (G / F2)">DEBUG</button>' +
         '<button id="tbFx" class="on" title="Toggle effects: rain, spray, reflections">FX</button>' +
         '<button id="tbMute" title="Mute (M)">MUTE</button>' +
@@ -1129,7 +1386,8 @@
       // LOSE screen must open settings, not count as the 'tap anywhere to replay' on the dim layer underneath)
       tb.addEventListener('pointerdown', function (e){ e.stopPropagation(); }); tb.addEventListener('pointerup', function (e){ e.stopPropagation(); });
       document.getElementById('tbGear').addEventListener('click', function (e){ e.preventDefault(); e.stopPropagation(); b.classList.toggle('settings-open'); });
-      document.getElementById('tbReplay').addEventListener('click', function (e){ e.preventDefault(); b.classList.remove('settings-open'); sc.replay(); });
+      document.getElementById('tbReplay').addEventListener('click', function (e){ e.preventDefault(); b.classList.remove('settings-open'); sc.startSeq(); });
+      document.getElementById('tbTitle').addEventListener('click', function (e){ e.preventDefault(); b.classList.remove('settings-open'); sc.toTitle(); });
       document.getElementById('tbDebug').addEventListener('click', function (e){ e.preventDefault(); sc.toggleDebug(); });
       document.getElementById('tbFx').addEventListener('click', function (e){ e.preventDefault(); sc.toggleFx(); });
       document.getElementById('tbMute').addEventListener('click', function (e){ e.preventDefault(); sc.toggleMute(); });
@@ -1210,5 +1468,5 @@
     };
   }
 
-  root.SCSeq = { Seq: Seq, computeLayout: computeLayout, proj: proj, BmText: BmText, errors: errors, padMode: padMode };
+  root.SCSeq = { Seq: Seq, computeLayout: computeLayout, proj: proj, BmText: BmText, errors: errors, padMode: padMode, showTitle: showTitle };
 })(typeof window !== 'undefined' ? window : this);

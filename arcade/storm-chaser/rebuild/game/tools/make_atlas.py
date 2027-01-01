@@ -6,6 +6,7 @@ from palette import *
 import sprites as S
 import world as WD
 import funnel as FN
+import van as VN
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GAME = os.path.dirname(HERE)
@@ -34,6 +35,48 @@ def build_frames():
             if dd <= 1.0:
                 glow.putpixel((x, y), P['cy1'][:3] + (int(235 * (1 - dd) ** 1.2),))
     F['dish_glow'] = glow
+    # FULL GAME: the title state of the van - lights ON: the beacon dome's top rows go hot white, the tail-light cores widen to
+    # three lit pixels (the chase begins from this state); a separate additive halo (beacon_glow) blinks over the dome
+    g = VN.van_straight()
+    VN._hr(g, 23, 25, 3, 'W'); VN._hr(g, 22, 26, 4, 'W'); VN._put(g, 24, 5, 'o'); VN._put(g, 25, 5, 'o')
+    for y in range(38, 46):
+        g[y][8] = 'l'; g[y][10] = 'l'; g[y][53] = 'l'; g[y][55] = 'l'
+    F['van_title'] = VN.grid_to_image(g)
+    beacon = new(12, 10)
+    for y in range(10):
+        for x in range(12):
+            dd = ((x + 0.5 - 6) / 6.0) ** 2 + ((y + 0.5 - 5) / 5.0) ** 2
+            if dd <= 1.0:
+                k = (1 - dd) ** 1.5
+                c = mix(P['amber'], P['amberL'], k)
+                beacon.putpixel((x, y), c[:3] + (int(230 * k),))
+    F['beacon_glow'] = beacon
+    # FULL GAME: the escape lane at the horizon - a break in the storm wall over the road's vanishing point: a soft vertical
+    # wedge of cream-mint light (narrow at the top, wide where it meets the horizon) that spills into a glow on the road's far
+    # end.  Drawn additively with its origin on the horizon row; the view scales its alpha with the chase's progress.
+    # A WIDE LOW DOME (never a column: a vertical wedge read as a funnel silhouette in review): a half-ellipse of light that
+    # rises 14 px above the horizon row and spreads 64 px wide, cream at the horizon into mint above; below it a flat glow
+    # on the road's far end.  The view scales it wider (not taller) as the chase closes on the gap.
+    LW, LH, HY = 64, 26, 14
+    lane = new(LW, LH)
+    for y in range(LH):
+        for x in range(LW):
+            dx = x + 0.5 - LW / 2.0
+            if y < HY:
+                k = y / float(HY - 1)                                   # 0 at the top of the dome, 1 at the horizon
+                hw = max(0.5, (LW / 2.0) * (1 - (1 - k) ** 2) ** 0.55)
+                if abs(dx) < hw:
+                    f = (1 - (abs(dx) / hw) ** 2) ** 1.2 * (0.12 + 0.88 * k ** 0.8)
+                    c = mix(P['mint1'], P['cr'], k ** 0.6)
+                    lane.putpixel((x, y), c[:3] + (int(205 * f),))
+            else:
+                k = (y - HY) / float(LH - HY)
+                dd = (dx / (LW / 2.0 - 1)) ** 2 + ((y + 0.5 - HY) / 7.0) ** 2
+                if dd <= 1.0:
+                    f = (1 - dd) ** 1.3 * (1 - k * 0.6)
+                    c = mix(P['cr'], P['mint2'], k)
+                    lane.putpixel((x, y), c[:3] + (int(175 * f),))
+    F['lane_glow'] = lane
     F['van_shadow'] = shadow_ellipse(46, 10)
     F['shadow_s'] = shadow_ellipse(12, 4)
     F['shadow_m'] = shadow_ellipse(22, 6)
@@ -171,8 +214,8 @@ def pack(F, W=2048, H=1280):          # POLISH: 1280 rows - the near-LOD funnel 
 
 def contact_sheet(F, path):
     groups = [
-        ('VAN - model sheet (48x52 source px, rear view; straight / left-steer / right-steer) + hit flash, dish glow, contact shadow',
-         ['van_straight', 'van_left', 'van_right', 'van_hit', 'dish_glow', 'van_shadow'], 6),
+        ('VAN - model sheet (48x52 source px, rear view; straight / left-steer / right-steer) + hit flash, the TITLE state (lights on), dish glow, beacon halo, contact shadow',
+         ['van_straight', 'van_left', 'van_right', 'van_hit', 'van_title', 'dish_glow', 'beacon_glow', 'van_shadow'], 8),
         ('PROBE - orange tripod: tumble out the back > land > armed (cyan arcs pulse) > LOCK (contact within 6 m) > quiet miss; pulse dot flies to the radar',
          ['probe_fall0', 'probe_fall1', 'probe_land', 'probe_armed0', 'probe_armed1', 'probe_armed2', 'probe_lock0', 'probe_lock1', 'probe_quiet', 'pulse_dot'], 5),
         ('FUNNEL - tier 0 rope / 1 classic / 2 wedge, 8 rotating ribbon frames (LOD 1 shown), the NEAR LOD (l4, authored 1.25x), scud pendant, pre-touchdown whirl, dust cloud, debris',
@@ -188,8 +231,8 @@ def contact_sheet(F, path):
          ['dash', 'streak', 'spray', 'rain', 'flash', 'shadow_s', 'shadow_m'], 7),
         ('SCENERY - fence post, grass tufts, hay bale, red barn, grain silo, telegraph pole',
          ['fence_post', 'tuft0', 'tuft1', 'bale', 'barn', 'silo', 'pole'], 7),
-        ('BACKDROP - sky gradient (p/w), far cloud deck (tileable), storm wall + mint gap (p/w), straw field (p/w), wet road (p/w)',
-         ['sky_p', 'sky_w', 'cloud_far', 'cloud_base_p', 'cloud_base_w', 'field_p', 'field_w', 'road_p', 'road_w'], 3),
+        ('BACKDROP - sky gradient (p/w), far cloud deck (tileable), storm wall + mint gap (p/w), straw field (p/w), wet road (p/w), the ESCAPE LANE glow (full game)',
+         ['sky_p', 'sky_w', 'cloud_far', 'cloud_base_p', 'cloud_base_w', 'field_p', 'field_w', 'road_p', 'road_w', 'lane_glow'], 3),
         ('HUD - hearts, radar face, sweep, blip, pause, DROP / BOOST deck glyphs, 4x6 pixel font',
          ['heart', 'heart_off', 'radar_face', 'sweep', 'blip', 'pause_icon', 'drop_icon', 'boost_icon'] + ['f_' + c for c in WD.FONT], 16),
     ]

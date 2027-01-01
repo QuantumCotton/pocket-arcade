@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>Storm Chaser - rebuild - SEQUENCE 01</title>
+<title>Storm Chaser</title>
 <style>
   :root{ --deck0:#1a1d3a; --deck1:#262a4e; --deck2:#3a3d6e; --deck3:#4a4e86; --deck4:#6e6a9e; --deck5:#8c86c4; --mint:#9ff0d2; --cream:#f4eedc; --ink:#1a1626; --verm:#d23a2a; --amber:#ffb14e; }
   html,body{margin:0;padding:0;height:100%;background:#14122a;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;
@@ -16,8 +16,14 @@
      the panel opens upward.  Same ids as the old bar, so the test hooks are unchanged ---------- */
   #toolbar{position:fixed;left:8px;bottom:calc(8px + env(safe-area-inset-bottom,0px));z-index:40;display:flex;flex-direction:column;align-items:flex-start;gap:5px}
   body.deck-below #toolbar{bottom:calc(var(--deck-h, 0px) + 8px + env(safe-area-inset-bottom,0px))}
-  #toolbar button{height:24px;padding:0 8px;border:1px solid #4a4e86;border-radius:12px;background:#262a4e;color:#8c86c4;font:700 9px/22px system-ui,sans-serif;letter-spacing:1px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+  #toolbar button{height:24px;padding:0 8px;border:1px solid #4a4e86;border-radius:12px;background:#262a4e;color:#8c86c4;font:700 9px/22px system-ui,sans-serif;letter-spacing:1px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;white-space:nowrap}
   #toolbar button.on{background:#3a3d6e;color:#9ff0d2;border-color:#9ff0d2}
+  /* THE FULL GAME: on the title there is no run to pause and nowhere to go 'back' to */
+  body.title #btnPause{display:none}
+  body.title #deck:after{display:none}          /* the deck's centre divot is the pause button's socket: with no button it read as an empty control */
+  body.title #tbTitle{display:none}
+  body.over #deck{opacity:.55}                  /* the results: the deck dims with the HUD (A / tap still replays, B / TITLE returns) */
+  body.over #btnPause{opacity:.35;pointer-events:none}   /* nothing to pause at the results */
   #toolbar #tbGear{width:30px;height:30px;padding:0;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(26,29,58,.86);color:#b8b2e0;border:1px solid #6e6a9e;opacity:.92;order:2}
   body.settings-open #tbGear{opacity:1;color:#9ff0d2;border-color:#9ff0d2}
   #settingsPanel{display:none;flex-direction:column;align-items:flex-start;gap:4px;padding:7px 8px;background:rgba(26,29,58,.94);border:1px solid #3a3d6e;border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.45);order:1}
@@ -58,7 +64,7 @@
   .btn.cooling .icon{opacity:.8}
   .btn.boost.boosting{box-shadow:0 0 0 3px #ffd23f, 0 4px 0 rgba(0,0,0,.45), inset 0 2px 0 rgba(255,255,255,.25)}
   .btn svg{position:absolute;inset:-4px;width:calc(100% + 8px);height:calc(100% + 8px);transform:rotate(-90deg);pointer-events:none;overflow:visible}
-  .btn .track{fill:none;stroke:rgba(10,8,20,.55);stroke-width:4}
+  .btn .track{fill:none;stroke:rgba(10,8,20,.42);stroke-width:4;stroke-dasharray:3 3}   /* FULL GAME: a dashed full track, so the draining arc reads as a gauge, never a broken ring */
   .btn .ring{fill:none;stroke:var(--mint);stroke-width:4;stroke-linecap:round;transition:stroke .2s}
   #btnPause{position:absolute;z-index:2;left:50%;top:8px;transform:translateX(-50%);width:48px;height:48px;border-radius:50%;border:1px solid var(--deck3);background:var(--deck2);color:var(--cream);cursor:pointer;box-shadow:0 3px 0 rgba(0,0,0,.45), inset 0 1px 0 var(--deck5);font-size:0}
   #btnPause:before,#btnPause:after{content:"";position:absolute;top:14px;width:6px;height:20px;background:var(--cream);border-radius:2px}
@@ -139,7 +145,9 @@ window.GAME = {
     var s = window.game && window.game.scene.getScene('Seq');
     if (!s || !s.scene.isActive()) return { scene: 'none', errors: window.__errors.length };
     var sim = s.sim, L = s.L;
-    return { scene: 'Seq', live: s.live, paused: s.paused, t: +sim.t.toFixed(3), u: +sim.u.toFixed(3), gap: +sim.gap.toFixed(3), v: sim.v, score: sim.score, lives: sim.lives, over: sim.over,
+    return { scene: 'Seq', state: s.state, seed: s.seed, live: s.live, paused: s.paused, t: +sim.t.toFixed(3), u: +sim.u.toFixed(3), gap: +sim.gap.toFixed(3), v: sim.v, score: sim.score, lives: sim.lives, over: sim.over,
+      probesLocked: sim.probesLocked, readings: sim.readings, waves: sim.waves, pairs: sim.pairs, demo: !!sim.demo, mode: sim.mode, overShown: !!s.overShown, overWon: !!s.overWon, payoff: !!s.payoff,
+      results: s.results, title: s.titleInfo ? { prompt: s.titleInfo.promptStr, hasSave: s.titleInfo.hasSave, best: s.hi } : null, hi: s.hi, steps: sim.steps,
       probeCool: +Math.max(0, sim.probeCool).toFixed(2), boostT: +Math.max(0, sim.boostT).toFixed(2), boostCool: +Math.max(0, sim.boostCool).toFixed(2),
       tornadoes: sim.tornadoes.map(function (t){ return { id: t.id, u: +t.u.toFixed(3), z: +(t.x - sim.xcam).toFixed(2), tier: t.tier, state: t.state }; }),
       hails: sim.hails.map(function (h){ return { id: h.id, u: +h.u.toFixed(3), z: +(h.x - sim.xcam).toFixed(2), fall: +(h.age / SCSim.HAIL_FALL_S).toFixed(3) }; }),
@@ -148,8 +156,14 @@ window.GAME = {
       events: sim.events.length, mode: (window.PAD && window.PAD.mode) || 'touch', layout: { key: L.key, W: L.W, H: L.H, zoom: L.zoom, zoomDev: L.zoomDev, canvasW: L.canvasW, canvasH: L.canvasH, deck: L.deck, deckH: L.deckH || null, horizon: L.horizon, roadH: L.roadH, rhw1: L.rhw1 },
       errors: window.__errors.length, errMsgs: window.__errors.slice(0, 5), fps: Math.round(window.game.loop.actualFps), debug: s.debugOn, fx: s.fxOn, viewCount: s.view ? s.view.root.list.length + Object.keys(s.view.torn).length + Object.keys(s.view.hail).length + Object.keys(s.view.tok).length + Object.keys(s.view.probe).length : 0 };
   },
-  replay: function (){ window.game.scene.getScene('Seq').replay(); },
+  replay: function (force){ window.game.scene.getScene('Seq').replay(force); },
+  start: function (){ window.game.scene.getScene('Seq').startRun(true); },
+  title: function (){ window.game.scene.getScene('Seq').toTitle(); },
+  seq: function (){ window.game.scene.getScene('Seq').startSeq(); },
+  seekRun: function (t, bot, seed){ window.game.scene.getScene('Seq').seekRun(t, bot, seed); },
   seek: function (t){ window.game.scene.getScene('Seq').seek(t); },
+  // the difficulty check, headless: SCsim.runBot for each bot at a seed
+  bot: function (name, seed, seconds){ var r = SCSim.runBot(seed == null ? 20261231 : seed, name || 'novice', seconds || 75); return { over: r.sim.over, t: +r.sim.t.toFixed(2), score: r.sim.score, lives: r.sim.lives, locked: r.sim.probesLocked, busy: r.busy, hits: r.hits, types: r.types }; },
   press: function (b){ window.game.scene.getScene('Seq').press(b); },
   pause: function (on){ var s = window.game.scene.getScene('Seq'); s.setPaused(on == null ? !s.paused : on); },
   freeze: function (on){ var s = window.game.scene.getScene('Seq'); s.frozen = on == null ? !s.frozen : !!on; },
@@ -174,6 +188,8 @@ window.GAME = {
       hearts: hearts, score: score, timer: timer, radar: radar, dpad: dom('dpad'), btnA: dom('btnA'), btnB: dom('btnB'), btnPause: dom('btnPause'), viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio } };
   },
   audio: function (){ return SCAudio.state(); },
+  // the run's event log (van-independent rows compared across identical-seed runs)
+  eventLog: function (){ var s = window.game.scene.getScene('Seq'); return s.sim.events.map(function (e){ return [Math.round(e.t * 1000) / 1000, e.type, e.u == null ? null : e.u, e.kind != null ? e.kind : (e.tier != null ? e.tier : null)]; }); },
   verifyReplay: function (layoutKey){
     // headless: the JS replay must reproduce the Python's event log (rebuild/seq-sim.py, the current file) and the 7.5 snapshot
     var s = SCSim.runScript(16.0);
