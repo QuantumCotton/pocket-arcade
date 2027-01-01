@@ -1,0 +1,1030 @@
+/* STORM CHASER rebuild - sequence 01: view, HUD, deck, input, layout.  Owns every Phaser object; the sim owns every number.
+   Layout is a pure function of (input mode, viewport): relayout() rebuilds the view from sim state without restarting the run
+   (pause survives).  Projection: one for all ground anchors - d = ZC / z_rel, q(d) = d, screenY = horizon + d*roadH,
+   screenX = W/2 + u*rhw1*d, sprite scale = d clamped to 1.15 (van drawn at 64x72 -> 0.75*d -> 48x54 at the rest row). */
+(function (root){
+  'use strict';
+  var SC = root.SCSim, AU = root.SCAudio;
+  var SAVE_KEY = 'stormchaser.hi';
+  var RM = !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var STEP = SC.STEP, ZC = SC.ZC;   // one projection for every ground anchor: d = ZC / z_rel, 1.0 at the van's rest row (81% down)
+  var clamp = function (x, a, b){ return Math.max(a, Math.min(b, x)); };
+  var lerp = function (a, b, t){ return a + (b - a) * t; };
+  var rnd = function (a, b){ return a + Math.random() * (b - a); };
+
+  // ---------------------------------------------------------------- layout (pure)
+  // CHOSEN (rebuild/CHOSEN.md): portrait play area 192x276, horizon 37%, tires 81% at rest, road half-width 100 at the van's row;
+  // wide 416x192, same fractions of the 192 play height, road half-width 70 (tied to the height), extra width = prairie.
+  // ART-SPEC section 1 grids. The pixel scale per sim unit is the SAME in every layout (1 u = 100 px at the rest row), so
+  // the van is 48x52 at the rest row everywhere; horizon 37% and tires 81% of the play area. Wide art is authored at 480 px
+  // (the widest viewport before letterboxing) and cropped centred; the extra width is prairie, never a stretched road.
+  var BASE = {
+    p:  { W: 192, H: 276, horizon: 102, roadH: 122, rhw1: 100, artW: 192, gapx: 150 },             // portrait touch: play 192x276, DOM deck below
+    pp: { W: 192, H: 336, horizon: 120, roadH: 122, rhw1: 100, artW: 192, gapx: 150 },             // portrait with a pad: the full 192x336, no deck (horizon +18)
+    w:  { W: 416, H: 192, horizon: 71,  roadH: 85,  rhw1: 100, artW: 480, gapx: 374 },             // wide controller: 416..480 x 192, no deck
+    wt: { W: 416, H: 148, horizon: 55,  roadH: 65,  rhw1: 100, artW: 480, gapx: 374, deckArt: 44 }  // wide touch fallback: play 416..480 x 148 + a 44 px deck band
+  };
+  var TOOLBAR_H = 30, DECK_MIN = 150, WIDE_MAX_W = 480;
+  function computeLayout(mode, vw, vh, dpr){
+    dpr = dpr || 1;
+    var pad = mode === 'pad';
+    var landscape = vw > vh;
+    var key = pad ? (landscape ? 'w' : 'pp') : (landscape ? 'wt' : 'p');
+    var B = BASE[key];
+    var L = { mode: mode, pad: pad, landscape: landscape, key: key, W: B.W, H: B.H, horizon: B.horizon, roadH: B.roadH, rhw1: B.rhw1,
+      dBottom: (B.H - B.horizon) / B.roadH, funnelK: B.roadH / 122, vw: vw, vh: vh, dpr: dpr, deck: 'none' };
+    var availW = vw, availH = vh;
+    if (key === 'p' || key === 'wt'){ L.deck = 'below'; }
+    // the play area's height is what is left once the deck (150 CSS px min, or the 44-art-px band) and the toolbar have theirs
+    if (key === 'p') availH = vh - DECK_MIN - TOOLBAR_H;
+    if (key === 'wt') availH = vh - B.deckArt * (vh / BASE.w.H) - TOOLBAR_H;     // the band is 44 art px at roughly the full-height zoom
+    // the zoom is set by the HEIGHT (the composition's fractions), in whole device pixels per art pixel -> no shimmer
+    var z = Math.floor(Math.min(availW / B.W, availH / B.H) * dpr);
+    if (key === 'wt'){                                         // the wide touch fallback may use half device pixels so the frame fills its width
+      var zh = Math.floor(Math.min(availW / B.W, availH / B.H) * dpr * 2) / 2;
+      if (zh > z && Math.floor(vw * dpr / zh) <= WIDE_MAX_W + 4) z = zh;
+    }
+    z = Math.max(1, z);
+    L.zoomDev = z; L.zoom = z / dpr;
+    L.deckArt = B.deckArt || 0;
+    if (L.deck === 'below' && !B.deckArt){ L.deckH = Math.max(DECK_MIN, vh - Math.round(B.H * L.zoom) - TOOLBAR_H); }
+    if (L.deck === 'below' && B.deckArt){ L.deckH = Math.round(B.deckArt * L.zoom); L.deckH = Math.max(L.deckH, 64); }
+    // wide: the extra viewport width is prairie, up to 480 art px; wider than that letterboxes and centres
+    if (landscape){
+      var wArt = Math.min(WIDE_MAX_W, Math.floor(vw * dpr / z));
+      L.W = Math.max(B.W, wArt);
+    }
+    L.gapx = B.gapx - Math.floor((B.artW - L.W) / 2);     // the key light's screen column after the centred crop
+    L.canvasW = Math.round(L.W * L.zoom); L.canvasH = Math.round(B.H * L.zoom);
+    if (L.key === 'wt'){ L.W = Math.min(WIDE_MAX_W, Math.floor(vw * L.zoom)); L.canvasW = Math.round(L.W * L.zoom); L.gapx = B.gapx - Math.floor((B.artW - L.W) / 2); }
+    return L;
+  }
+  // The camera is road-locked (the chosen sketch: the road centre stays at W/2, the van slides across it).  Only when the van
+  // reaches the outer quarter of the road does the camera pan softly (view-only) so the 48 px van never clips the edge.
+  var CAM = { u: 0 };
+  function camTarget(u){ var a = Math.abs(u); return Math.sign(u) * Math.max(0, a - 0.5) * 0.9; }
+  function proj(L, u, d){ return { x: L.W / 2 + (u - CAM.u) * L.rhw1 * d, y: L.horizon + d * L.roadH, s: clamp(d, 0.05, 1.15) }; }
+  function zToD(zrel){ return ZC / Math.max(0.5, zrel); }
+
+  // ---------------------------------------------------------------- bitmap text (4x6 font from the atlas)
+  function BmText(scene, x, y, str, scale, color, depth){
+    this.scene = scene; this.x = x; this.y = y; this.scale = scale || 2; this.color = color || 0xffffff;
+    this.c = scene.add.container(0, 0).setDepth(depth == null ? 5000 : depth);
+    this.pool = []; this.set(str);
+  }
+  BmText.prototype.glyphW = function (ch){
+    if (ch === ' ') return 2;
+    var f = this.scene.textures.get('atlas').get('f_' + ch);
+    return f ? f.width : 2;
+  };
+  BmText.prototype.width = function (str){ var w = 0; for (var i = 0; i < str.length; i++) w += (this.glyphW(str[i]) + 1) * this.scale; return w - this.scale; };
+  BmText.prototype.set = function (str, color){
+    if (color !== undefined && color !== null) this.color = color;
+    var need = str.length, i;
+    while (this.pool.length < need){
+      var img = this.scene.add.image(0, 0, 'atlas', 'f_A');
+      this.pool.push(img); this.c.add(img);
+    }
+    for (i = 0; i < this.pool.length; i++) this.pool[i].setVisible(i < need);
+    var x = 0;
+    for (i = 0; i < need; i++){
+      var ch = str[i];
+      if (ch === ' '){ x += 3 * this.scale; continue; }
+      var key = 'f_' + ch;
+      if (!this.scene.textures.get('atlas').has(key)) key = 'f_?';
+      var im = this.pool[i];
+      im.setTexture('atlas', this.scene.textures.get('atlas').has(key) ? key : 'f_.');
+      im.setPosition(x, 0).setScale(this.scale).setOrigin(0, 0).setTint(this.color);
+      x += (im.width + 1) * this.scale;
+    }
+    this.str = str;
+    this.w = x;
+    this.place();
+    return this;
+  };
+  BmText.prototype.place = function (){
+    var ox = this.align === 'center' ? -this.w / 2 : this.align === 'right' ? -this.w : 0;
+    this.c.setPosition(Math.round(this.x + ox), Math.round(this.y));
+  };
+  BmText.prototype.setAlign = function (a){ this.align = a; this.place(); return this; };
+  BmText.prototype.setColor = function (c){ this.color = c; for (var i = 0; i < this.pool.length; i++) this.pool[i].setTint(c); return this; };
+  BmText.prototype.destroy = function (){ this.c.destroy(); };
+
+  // ---------------------------------------------------------------- the scene
+  var errors = [];
+  root.addEventListener('error', function (e){ errors.push(String(e.message || e)); });
+
+  function Seq(scene){
+    Phaser.Scene.call(this, { key: 'Seq' });
+  }
+  Seq.prototype = Object.create(Phaser.Scene.prototype);
+  Seq.prototype.constructor = Seq;
+
+  Seq.prototype.preload = function (){
+    this.load.atlas('atlas', 'assets/atlas.png', 'assets/atlas.json');
+    this.load.json('timeline', 'assets/sequence-01.timeline.json');
+  };
+
+  Seq.prototype.create = function (){
+    var self = this;
+    this.hi = 0; try { this.hi = parseInt(localStorage.getItem(SAVE_KEY) || '0', 10) || 0; } catch (e){}
+    this.paused = false; this.hitstop = 0; this.acc = 0; this.fxOn = true; this.debugOn = false;
+    this.fx = []; this.evIdx = 0; this.fxRng = rng(777);
+    this.live = false; this.replayT = 0;
+    this.sim = new SC.Sim(SC.SEED, SC.SCRIPT);
+    this.inputState = { x: 0, y: 0 }; this.keys = {};
+    this.L = computeLayout(padMode() ? 'pad' : 'touch', root.innerWidth, root.innerHeight, root.devicePixelRatio || 1);
+    buildDom(this);
+    applyLayout(this, true);
+    bindInput(this);
+    // a pad that connected while the scene was still booting (its event fired before this scene could listen): reconcile now
+    if (padMode() !== (this.L.mode === 'pad')) this.relayout();
+    this.cameras.main.fadeIn(RM ? 0 : 200, 10, 8, 20);
+    // the first gesture unlocks audio and starts the engine + rain
+    var unlock = function (){ AU.unlock(); if (self.sim && !self.sim.over) AU.startEngine(); };
+    root.addEventListener('pointerdown', unlock, { passive: true });
+    root.addEventListener('keydown', unlock);
+    document.addEventListener('visibilitychange', function (){ if (document.hidden) self.setPaused(true); });
+    root.addEventListener('blur', function (){ self.clearHeld(); });
+  };
+
+  Seq.prototype.clearHeld = function (){
+    this.keys = {}; this.deckHeld = { x: 0, y: 0 }; this.inputState = { x: 0, y: 0 };
+    var b = document.getElementById('dpad'); if (b) b.classList.remove('active');
+    var n = document.getElementById('dpadNub'); if (n) n.style.transform = 'translate(-50%,-50%)';
+    ['btnA', 'btnB'].forEach(function (id){ var e = document.getElementById(id); if (e) e.classList.remove('down'); });
+  };
+
+  // ---------------- layout without restart ----------------
+  function padMode(){ return !!(root.PAD && root.PAD.mode === 'pad'); }
+  Seq.prototype.relayout = function (){
+    try {
+      this.L = computeLayout(padMode() ? 'pad' : 'touch', root.innerWidth, root.innerHeight, root.devicePixelRatio || 1);
+      applyLayout(this, false);
+    } catch (e){ errors.push('relayout: ' + (e && e.message)); if (root.console) console.error('[seq] relayout failed', e); }
+  };
+  function applyLayout(sc, first){
+    var L = sc.L;
+    root.game.scale.resize(L.W, L.H);
+    try { root.game.scale.setZoom(L.zoom); } catch (e){}
+    document.body.classList.toggle('pad', L.pad);
+    document.body.classList.toggle('landscape', L.landscape);
+    document.body.classList.toggle('deck-below', L.deck === 'below');
+    document.body.classList.toggle('deck-compact', L.deck === 'below' && !!L.deckArt);
+    var cv = root.game.canvas;
+    cv.style.marginLeft = Math.round((L.vw - L.canvasW) / 2 * L.dpr) / L.dpr + 'px';
+    cv.style.marginRight = '0px';
+    cv.style.marginTop = '0px';
+    cv.style.marginBottom = '0px';
+    var deck = document.getElementById('deck');
+    if (L.deck === 'below'){ deck.style.height = L.deckH + 'px'; deck.style.display = ''; deck.style.setProperty('--dpad', (L.deckArt ? Math.max(56, Math.min(96, L.deckH - 12)) : Math.max(128, Math.min(176, L.deckH - 44))) + 'px'); }
+    else deck.style.display = 'none';
+    var hint = document.getElementById('pauseHint'); if (hint) hint.textContent = L.pad ? 'PRESS START TO RESUME' : 'TAP TO RESUME';
+    if (sc.view) destroyView(sc);
+    buildView(sc);
+    refreshDeckIcons();
+  }
+
+  // ---------------- view ----------------
+  function destroyView(sc){
+    if (sc.view.root) sc.view.root.destroy();
+    var v = sc.view;
+    ['furrows', 'wires', 'dashG', 'debugG', 'vigG', 'beamG', 'groundTile', 'dbg'].forEach(function (k){ if (v[k]) v[k].destroy(); });
+    ['rainFar', 'rainNear'].forEach(function (k){ if (v[k]) v[k].destroy(); });
+    sc.view = null;
+  }
+  function buildView(sc){
+    var L = sc.L, v = sc.view = { root: sc.add.container(0, 0).setDepth(0), torn: {}, hail: {}, tok: {}, probe: {}, scenery: [], hud: {} };
+    var add = function (x, y, frame, depth){ var i = sc.add.image(x, y, 'atlas', frame).setDepth(depth); v.root.add(i); return i; };
+    // backdrop
+    // a full-width backdrop plate: the wide art (480 px) is cropped centred to the canvas so the road stays 100 px per u;
+    // the wide-touch fallback keeps the horizon band (crops the sky's top rows and the ground's nearest rows)
+    var artKey = (L.key === 'wt' || L.key === 'w') ? 'w' : 'p';
+    function plate(key, top, h, depth){
+      var f = sc.textures.get('atlas').get(key), img = add(0, top, key, depth).setOrigin(0, 0);
+      var cx = Math.max(0, Math.floor((f.width - L.W) / 2)), cy = 0;
+      if (f.height > h) cy = (key.indexOf('sky') === 0) ? f.height - h : 0;
+      img.x = -cx; img.y = top - cy;
+      if (cx || cy || f.height > h) img.setCrop(cx, cy, Math.min(L.W, f.width), Math.min(h, f.height));
+      return img;
+    }
+    if (L.key === 'pp'){                                        // portrait with a pad: the sky grows upward (the masses extend), the near road tiles on
+      v.sky = add(0, 0, 'sky_p', -1000).setOrigin(0, 0).setDisplaySize(L.W, L.horizon + 2);
+      v.cloudFar = sc.add.tileSprite(L.W / 2, 14, L.W, 40, 'atlas', 'cloud_far').setDepth(-900); v.root.add(v.cloudFar);
+      v.cloudBase = add(L.W / 2, L.horizon - 19, 'cloud_base_p', -800);
+      v.field = add(L.W / 2, L.horizon + 174 / 2, 'field_p', -700);
+      v.road = add(L.W / 2, L.horizon + 174 / 2, 'road_p', -690);
+      v.groundTile = sc.add.tileSprite(L.W / 2, L.horizon + 174 + (L.H - L.horizon - 174) / 2, L.W, L.H - L.horizon - 174, 'atlas', 'road_near_p').setDepth(-688); v.root.add(v.groundTile);
+    } else {
+      v.sky = plate('sky_' + artKey, 0, L.horizon + 2, -1000);
+      v.cloudFar = sc.add.tileSprite(L.W / 2, 14, L.W, 40, 'atlas', 'cloud_far').setDepth(-900); v.root.add(v.cloudFar);
+      v.cloudBase = add(L.W / 2, L.horizon - 19, 'cloud_base_' + artKey, -800);
+      if (artKey === 'w' && v.cloudBase.frame.width > L.W){ v.cloudBase.setOrigin(0, 0.5).setX(-Math.floor((v.cloudBase.frame.width - L.W) / 2)).setCrop(Math.floor((v.cloudBase.frame.width - L.W) / 2), 0, L.W, 40); }
+      v.field = plate('field_' + artKey, L.horizon, L.H - L.horizon + 1, -700);
+      v.road = plate('road_' + artKey, L.horizon, L.H - L.horizon + 1, -690);
+    }
+    v.furrows = sc.add.graphics().setDepth(-680);
+    v.dashG = sc.add.graphics().setDepth(-670);
+    v.wires = sc.add.graphics().setDepth(-650);
+    v.beamG = sc.add.graphics().setDepth(2500);
+    // reflections under the van (the one dynamic light overlay)
+    v.reflL = add(0, 0, 'streak', -660).setOrigin(0.5, 0).setTint(0xff5a48).setAlpha(0.5);
+    v.reflR = add(0, 0, 'streak', -660).setOrigin(0.5, 0).setTint(0xff5a48).setAlpha(0.5);
+    v.reflA = add(0, 0, 'streak', -660).setOrigin(0.5, 0).setTint(0xffb14e).setAlpha(0.35);
+    v.exhaust = add(0, 0, 'flash', 2900).setTint(0xffb14e).setVisible(false);          // the boost exhaust glow
+    // the van: contact shadow, body (origin bottom-centre), spray pool
+    v.vanShadow = add(0, 0, 'van_shadow', -640);
+    v.van = add(0, 0, 'van_straight', 1000).setOrigin(0.5, 1);
+    v.spray = [];
+    for (var i = 0; i < 40; i++){ var p = add(0, 0, 'spray', 3000).setVisible(false).setTint(0xdfe9f5); p.vx = 0; p.vy = 0; p.life = 0; v.spray.push(p); }
+    v.pops = [];
+    // rain layers (effects)
+    v.rainFar = makeRain(sc, 0.16, 1); v.rainNear = makeRain(sc, 0.26, 1);
+    // HUD
+    buildHud(sc, v);
+    v.debugG = sc.add.graphics().setDepth(9000).setVisible(sc.debugOn);
+    v.vigG = sc.add.graphics().setDepth(4000);
+    v.lightG = sc.add.graphics().setDepth(3500);
+    v.flash = add(0, 0, 'flash', 3400).setVisible(false);
+    // scenery
+    v.scenery = [];
+    v.sceneryZ = 0; v.sceneryRng = rng(4242);
+    syncView(sc, 0, true);
+  }
+  function makeRain(sc, alpha, width){
+    var key = 'rain_' + width;
+    if (!sc.textures.exists(key)){
+      var tex = sc.textures.createCanvas(key, 192, 96), c = tex.context;
+      c.clearRect(0, 0, 192, 96);
+      var r = rng(99 + width);
+      for (var i = 0; i < 20; i++){
+        var x = Math.floor(r() * 192), y = Math.floor(r() * 96), len = 7 + Math.floor(r() * 9);
+        c.fillStyle = r() < 0.5 ? 'rgba(207,227,255,0.7)' : 'rgba(184,212,240,0.45)';
+        c.fillRect(x, y, width, len);
+        c.fillRect(x - 1, y + len, width, Math.floor(len * 0.6));       // slanted by one pixel per segment
+      }
+      tex.refresh();
+    }
+    var L = sc.L;
+    var top = 52;                                                    // the HUD band (hearts/score/timer/radar) stays rain-free
+    var ts = sc.add.tileSprite(L.W / 2, top + (L.H - top) / 2, L.W + 8, L.H - top, key).setDepth(width === 1 ? 3450 : 3500).setAlpha(alpha);
+    ts.setTileScale(L.zoom >= 2 ? 2 : 1);
+    return ts;
+  }
+
+  // HUD: hearts, 5-digit score, timer, radar (+ pad-mode cooldown gauges), mode tag, threat tick
+  function buildHud(sc, v){
+    var L = sc.L, h = v.hud;
+    h.hearts = [];
+    for (var i = 0; i < 3; i++) h.hearts.push(sc.add.image(0, 0, 'atlas', 'heart').setDepth(5000).setScale(2));
+    h.score = new BmText(sc, 0, 0, '00000', 2, 0xf4f6f8, 5000);
+    h.timer = new BmText(sc, 0, 0, '1:15', 2, 0xbfe8ff, 5000).setAlign('center');
+    h.radar = sc.add.container(0, 0).setDepth(5000);
+    h.radar.add(sc.add.image(0, 0, 'atlas', 'radar_face'));
+    h.sweep = sc.add.image(0, 0, 'atlas', 'sweep').setOrigin(0, 0.5); h.radar.add(h.sweep);
+    h.blips = [];
+    for (i = 0; i < 16; i++){ var b = sc.add.image(0, 0, 'atlas', 'blip').setVisible(false); h.blips.push(b); h.radar.add(b); }
+    h.pulseDots = [];
+    for (i = 0; i < 3; i++) h.pulseDots.push(sc.add.image(0, 0, 'atlas', 'pulse_dot').setDepth(5001).setVisible(false));
+    h.tag = null;
+    h.gauges = null;
+    if (L.pad){
+      // controller mode: the touch deck is gone, so the cooldowns move into the HUD as two framed gauges under the score
+      h.gauges = { dropIco: sc.add.image(0, 0, 'atlas', 'drop_icon').setDepth(5000), boostIco: sc.add.image(0, 0, 'atlas', 'boost_icon').setDepth(5000), g: sc.add.graphics().setDepth(4999) };
+      h.dropT = new BmText(sc, 0, 0, 'DROP', 1, 0xf4f6f8, 5000); h.boostT = new BmText(sc, 0, 0, 'BOOST', 1, 0xf4f6f8, 5000);
+    }
+    h.tick = sc.add.graphics().setDepth(5002);
+    h.over = null;
+    positionHud(sc);
+  }
+  function positionHud(sc){
+    var L = sc.L, h = sc.view.hud, m = 6;
+    for (var i = 0; i < 3; i++) h.hearts[i].setPosition(m + 8 + i * 19, m + 7);
+    h.score.x = m; h.score.y = m + 18; h.score.setAlign('left'); h.score.place();
+    h.timer.x = L.W / 2; h.timer.y = L.deck === 'below' ? m + 2 : 17; h.timer.setAlign('center'); h.timer.place();   // under the toolbar pill when the toolbar overlays the sky
+    h.radar.setPosition(L.W - m - 22, m + 22);
+    if (h.gauges){
+      h.gauges.dropIco.setOrigin(0, 0).setPosition(m, 42); h.gauges.boostIco.setOrigin(0, 0).setPosition(m, 64);
+      h.dropT.x = m + 20; h.dropT.y = 42; h.dropT.setAlign('left'); h.dropT.place();
+      h.boostT.x = m + 20; h.boostT.y = 64; h.boostT.setAlign('left'); h.boostT.place();
+    }
+  }
+
+  // ---------------- per-frame sync ----------------
+  function syncView(sc, timeMs, force){
+    var L = sc.L, v = sc.view, s = sc.sim, t = s.t;
+    if (!v) return;
+    var fx = sc.fxOn;
+    v.rainFar.setVisible(fx); v.rainNear.setVisible(fx);
+    if (fx){ v.rainFar.tilePositionY += 6; v.rainNear.tilePositionY += 10; v.rainFar.tilePositionX -= 1.2; v.rainNear.tilePositionX -= 2; }
+    v.cloudFar.tilePositionX += 0.08;
+    // --- camera pan (smoothed, view-only) ---
+    CAM.u += (camTarget(s.u) - CAM.u) * Math.min(1, 6 * STEP);
+    if (Math.abs(CAM.u) < 0.002) CAM.u = 0;
+    v.cloudBase.x = Math.round((v.cloudBase.originX === 0 ? -Math.floor((v.cloudBase.frame.width - L.W) / 2) : L.W / 2) - CAM.u * 10); v.cloudFar.x = Math.round(L.W / 2 - CAM.u * 5); v.flash.x = v.flash.x;
+    // --- van ---
+    var dv = ZC / s.gap, pv = proj(L, s.u, dv);
+    var vs = 0.75 * clamp(dv, 0.05, 1.15);
+    vs = Math.round(vs * 24) / 24;                                   // 3 crisp sizes across the throttle/brake band
+    var vx = Math.round(pv.x), vy = Math.round(pv.y);
+    sc.steerState = sc.steerState || 0;
+    if (s.udot < -0.18) sc.steerState = -1; else if (s.udot > 0.18) sc.steerState = 1; else if (Math.abs(s.udot) < 0.08) sc.steerState = 0;
+    v.van.setTexture('atlas', sc.steerState < 0 ? 'van_left' : sc.steerState > 0 ? 'van_right' : 'van_straight');
+    v.van.setPosition(vx, vy).setScale(vs);
+    var blink = s.invuln > 0 && Math.floor(timeMs / 80) % 2 === 0;
+    v.van.setAlpha(blink ? 0.35 : 1);
+    v.vanShadow.setPosition(vx, vy - 1).setScale(vs, vs * 0.9).setAlpha(0.9);
+    // tail-light + beacon reflections on the wet road (flicker with speed)
+    var rl = (14 + s.v * 2.2 + (s.boostT > 0 ? 6 : 0)) / 24;
+    var fl = 0.42 + 0.12 * Math.sin(timeMs / 37) ;
+    v.reflL.setPosition(vx - Math.round(17 * vs / 0.75 * 0.75), vy - 1).setScale(1 * vs / 0.75, rl).setAlpha(fl);
+    v.reflR.setPosition(vx + Math.round(16.5 * vs / 0.75 * 0.75), vy - 1).setScale(1 * vs / 0.75, rl).setAlpha(fl);
+    v.reflA.setPosition(vx - Math.round(6 * vs / 0.75), vy - 1).setScale(1, rl * 0.6).setAlpha(0.3 + 0.15 * Math.sin(timeMs / 90));
+    v.reflL.visible = v.reflR.visible = v.reflA.visible = fx;
+    if (s.boostT > 0 && fx){ v.exhaust.setVisible(true).setPosition(vx, vy - 3).setDisplaySize(26 * vs / 0.75, 12 * vs / 0.75).setTint(0xffb14e).setAlpha(0.55 + 0.35 * Math.sin(timeMs / 28)); v.reflA.setVisible(false); }
+    else { v.exhaust.setVisible(false); v.reflA.setTint(0xffb14e).setScale(1, rl * 0.6).setPosition(vx - Math.round(6 * vs / 0.75), vy - 1); }
+    // spray: turned with the tires, flattened under boost
+    if (fx && !sc.paused){
+      var rate = s.boostT > 0 ? 0.75 : 0.45;
+      var steer = sc.steerState;
+      for (var i = 0; i < v.spray.length; i++){
+        var p = v.spray[i];
+        if (p.visible){
+          p.x += p.vx * STEP; p.y += p.vy * STEP; p.life -= STEP;
+          if (p.life <= 0) p.setVisible(false);
+        } else if (s.boostT > 0 && i >= 32){                      // boost: speed streaks race down both road edges (the scenery rushing past)
+          var sd = i % 2 ? 1 : -1, sq = 0.55 + Math.random() * 0.5;
+          p.setVisible(true).setTint(0xffffff).setPosition(pv.x + sd * Math.round(L.rhw1 * sq), pv.y - Math.round((1 - sq) * L.roadH * 1.2)).setAlpha(0.8).setScale(1, 2.5);
+          p.vx = 0; p.vy = 260 * sq; p.life = 0.22;
+        } else if (Math.random() < rate * 0.5 && i % 2 === (steer < 0 ? 1 : 0) && i < 32){
+          var side = i % 2 ? 1 : -1;
+          p.setTint(0xdfe9f5).setVisible(true).setPosition(vx + side * Math.round(14 * vs / 0.75), vy - 2).setAlpha(0.95).setScale(vs / 0.75 * (s.boostT > 0 ? 1.6 : 1));
+          p.vx = side * rnd(10, 40) * (s.boostT > 0 ? 1.6 : 1) + steer * 20 * (side === -steer ? 1 : -1);
+          p.vy = rnd(40, 90) * (s.boostT > 0 ? 0.6 : 1) * (s.boostT > 0 ? 1 : 1);
+          p.life = rnd(0.18, 0.32);
+        }
+      }
+    } else { for (var j = 0; j < v.spray.length; j++) v.spray[j].setVisible(false); }
+    // --- road furniture: centre dashes (world-anchored), furrows, wires ---
+    drawDashes(sc);
+    drawFurrows(sc);
+    drawScenery(sc);
+    drawWires(sc);
+    // --- actors ---
+    syncTornadoes(sc, timeMs);
+    syncHail(sc, timeMs);
+    syncTokens(sc, timeMs);
+    syncProbes(sc, timeMs);
+    syncFx(sc, timeMs);
+    drawThreatTick(sc, timeMs);
+    drawDebug(sc);
+  }
+
+  function drawDashes(sc){
+    var L = sc.L, g = sc.view.dashG, s = sc.sim;
+    g.clear();
+    var period = 6, z0 = s.xcam;
+    var k0 = Math.floor((z0 + 2) / period), k1 = Math.ceil((z0 + 70) / period);
+    for (var k = k0; k <= k1; k++){
+      var zNearW = k * period, zFarW = k * period + 3;           // 3 m dash, 3 m gap
+      var zn = zNearW - z0, zf = zFarW - z0;
+      if (zn < 2 || zf > 70) continue;
+      var dn = zToD(zn), df = zToD(zf);
+      var yn = L.horizon + dn * L.roadH, yf = L.horizon + df * L.roadH;
+      var w = Math.max(1, Math.round(0.07 * L.rhw1 * dn));
+      var y0 = Math.round(yf), y1 = Math.round(yn);
+      if (y1 - y0 < 1) y1 = y0 + 1;
+      g.fillStyle(0xe9c34d, 0.95); g.fillRect(Math.round(L.W / 2 - w / 2), y0, w, y1 - y0);
+      if (y1 - y0 > 6){ g.fillStyle(0xb8952e, 0.9); g.fillRect(Math.round(L.W / 2 - w / 2), y1 - 2, w, 2); }
+    }
+  }
+  function drawFurrows(sc){
+    var L = sc.L, g = sc.view.furrows, s = sc.sim;
+    g.clear();
+    var period = 8, z0 = s.xcam;
+    for (var k = Math.floor((z0 + 4) / period); k * period - z0 < 80; k++){
+      var z = k * period - z0; if (z < 3) continue;
+      var d = zToD(z), d2 = zToD(z + 1.2);
+      var y0 = Math.round(L.horizon + d2 * L.roadH), y1 = Math.round(L.horizon + d * L.roadH);
+      if (y1 <= y0) y1 = y0 + 1;
+      var hw = Math.round(L.rhw1 * d);
+      g.fillStyle(0x8e7a36, 0.55 * clamp(d, 0.2, 1));
+      if (L.W / 2 - hw > 0){ g.fillRect(0, y0, Math.round(L.W / 2 - hw), y1 - y0); g.fillRect(Math.round(L.W / 2 + hw), y0, Math.ceil(L.W / 2 - hw), y1 - y0); }
+    }
+  }
+  function drawScenery(sc){
+    var L = sc.L, v = sc.view, s = sc.sim, z0 = s.xcam;
+    // generate ahead
+    while (v.sceneryZ < z0 + 70){
+      v.sceneryZ += 1;
+      var zz = v.sceneryZ;
+      if (zz % 6 === 0){ v.scenery.push({ z: zz, kind: 'post', u: -1.12 }, { z: zz, kind: 'post', u: 1.12 }); }
+      if (zz % 24 === 0) v.scenery.push({ z: zz, kind: 'pole', u: -1.38 });
+      var r = v.sceneryRng();
+      if (r < 0.35) v.scenery.push({ z: zz, kind: 'tuft', u: (r < 0.175 ? -1 : 1) * (1.15 + v.sceneryRng() * 1.8), v: v.sceneryRng() < 0.5 ? 0 : 1 });
+      if (zz % 300 === 150) v.scenery.push({ z: zz, kind: 'barn', u: -2.6 });
+      if (zz % 300 === 185) v.scenery.push({ z: zz, kind: 'silo', u: -2.1 });
+      if (zz % 90 === 45) v.scenery.push({ z: zz, kind: 'bale', u: 1.9 + v.sceneryRng() * 0.8 });
+    }
+    for (var i = v.scenery.length - 1; i >= 0; i--){
+      var it = v.scenery[i], zr = it.z - z0;
+      if (zr < 1){ if (it.img) it.img.destroy(); v.scenery.splice(i, 1); continue; }
+      var d = zToD(zr);
+      if (d > L.dBottom + 0.15 || (it.kind !== 'pole' && it.kind !== 'barn' && it.kind !== 'silo' && Math.abs(it.u) * L.rhw1 * d > L.W / 2 + 40)){ if (it.img){ it.img.destroy(); it.img = null; } continue; }
+      var p = proj(L, it.u, d), sc2 = clamp(d, 0.05, 1.15);
+      var frame = it.kind === 'post' ? 'fence_post' : it.kind === 'pole' ? 'pole' : it.kind === 'barn' ? 'barn' : it.kind === 'silo' ? 'silo' : it.kind === 'bale' ? 'bale' : 'tuft' + (it.v || 0);
+      if (it.img && it.frame !== frame){ it.img.destroy(); it.img = null; }
+      if (!it.img){ it.img = sc.add.image(0, 0, 'atlas', frame).setOrigin(0.5, 1); it.frame = frame; }
+      var scl = it.kind === 'barn' ? 1.0 : it.kind === 'silo' ? 1.0 : 1.0;
+      it.img.setPosition(Math.round(p.x), Math.round(p.y)).setScale(sc2 * scl).setDepth(Math.round(d * 1000) - 2).setVisible(true);
+      if (it.kind === 'pole') it.top = { x: Math.round(p.x + 1 * sc2), y: Math.round(p.y - 112 * sc2) };
+    }
+    v.scenery.sort(function (a, b){ return a.z - b.z; });
+    // keep the pole list for the wires
+    v.poles = v.scenery.filter(function (it){ return it.kind === 'pole' && it.top; });
+  }
+  function drawWires(sc){
+    var g = sc.view.wires, poles = sc.view.poles || [];
+    g.clear();
+    g.lineStyle(1, 0x1a1626, 0.75);
+    for (var i = 0; i + 1 < poles.length; i++){
+      var a = poles[i].top, b = poles[i + 1].top;
+      if (!a || !b) continue;
+      // two sagging wires: a polyline with a dip
+      for (var w = 0; w < 2; w++){
+        var ox = w ? 5 : -5;
+        var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 + Math.max(2, Math.abs(b.x - a.x) * 0.08);
+        g.beginPath(); g.moveTo(a.x + ox, a.y + 1); g.lineTo(mx + ox, my); g.lineTo(b.x + ox, b.y + 1); g.strokePath();
+      }
+    }
+  }
+
+  var LODS = [1.0, 0.75, 0.5, 0.35];                                               // authored scales of the four funnel LODs
+  function lodFor(s){ return s > 0.875 ? 0 : s > 0.625 ? 1 : s > 0.44 ? 2 : 3; }
+  // the storm wall's lower edge at screen column x (mirrors tools/world.py cloud_base), so every funnel reaches INTO the wall
+  function wallBottom(L, x){
+    var g = Math.pow(Math.exp(-Math.pow((x - L.gapx) / 70.0, 2)), 0.8);
+    return L.horizon - 39 + 23 + 4 * Math.sin(x * 0.045 + 0.7) + 3 * Math.sin(x * 0.11 + 2.1) + 3 * Math.sin(x * 0.021) - 9 * g;
+  }
+  function funnelGeom(L, x, y, d, tier){
+    // scale from the HEIGHT the funnel must span (contact row up into the wall), bounded around the perspective scale
+    var topY = Math.round(wallBottom(L, x) - 12);
+    var hs = (y - topY) / 160;
+    var scl = clamp(hs, Math.min(d, 1.0) * L.funnelK * 0.9, Math.min(d, 2.6) * L.funnelK * 1.45);
+    return { scl: scl, topY: Math.round(y - 160 * scl), lod: lodFor(scl) };
+  }
+  function funnelFrame(tier, lod, f){ return 'funnel_t' + tier + '_l' + lod + '_' + (f % 8); }
+
+  function syncTornadoes(sc, timeMs){
+    var L = sc.L, v = sc.view, s = sc.sim, seen = {};
+    for (var i = 0; i < s.tornadoes.length; i++){
+      var tn = s.tornadoes[i], zr = tn.x - s.xcam, d = zToD(zr), p = proj(L, tn.u, d);
+      var o = v.torn[tn.id];
+      if (!o){
+        o = v.torn[tn.id] = { scud: sc.add.image(0, 0, 'atlas', 'scud_0').setOrigin(0.5, 0.5), funnel: sc.add.image(0, 0, 'atlas', funnelFrame(tn.tier, 0, 0)).setOrigin(0.5, 1),
+          dust: sc.add.image(0, 0, 'atlas', 'dust_0').setOrigin(0.5, 0.8), whirl: sc.add.image(0, 0, 'atlas', 'whirl_0').setOrigin(0.5, 1), bite: sc.add.image(0, 0, 'atlas', 'blip').setTint(0xfff2c8), debris: [] };
+        for (var k = 0; k < 4; k++) o.debris.push(sc.add.image(0, 0, 'atlas', 'debris0'));
+      }
+      seen[tn.id] = true;
+      var x = Math.round(p.x), y = Math.round(p.y), depth = Math.round(d * 1000);
+      var G = funnelGeom(L, x, y, d, tn.tier), scl = G.scl, lod = G.lod, topY = G.topY;
+      var f = Math.floor(timeMs / 100) % 8, fs = Math.floor(timeMs / 125) % 4;
+      var frameH = 160 * scl;
+      // the scud collar: a dark rotating mass 1.3x the funnel's top width, spanning from the funnel top up into the wall
+      var topW = [72, 124, 160][tn.tier] * scl, scudX = x * 0.6 + Math.round(proj(L, tn.u0, d).x) * 0.4;
+      var wallY = Math.round(wallBottom(L, scudX));
+      var scudH = Math.max(10, (topY + 6) - (wallY - 14));
+      o.scud.setVisible(true).setOrigin(0.5, 1).setTexture('atlas', 'scud_' + fs).setPosition(Math.round(scudX), topY + 6).setScale(Math.max(0.4, topW * 1.3 / 60), scudH / 20).setDepth(depth - 3);
+      o.depth = depth;
+      if (tn.state === 'disturb'){
+        var grow = 0.5 + 0.5 * (tn.tt / 1.2);
+        o.whirl.setVisible(true).setTexture('atlas', 'whirl_' + fs).setPosition(x, y).setScale(scl * grow).setDepth(depth - 1);
+        o.scud.setScale(Math.max(0.4, topW * 1.3 / 60) * grow, scudH / 20 * grow).setPosition(Math.round(scudX), wallY + 2);
+        o.funnel.setVisible(false); o.dust.setVisible(false); o.bite.setVisible(false);
+        for (k = 0; k < 4; k++) o.debris[k].setVisible(false);
+      } else if (tn.state === 'unzip'){
+        var frac = clamp(tn.tt / 0.4, 0, 1);
+        o.funnel.setVisible(true).setTexture('atlas', funnelFrame(tn.tier, lod, f)).setOrigin(0.5, 0).setPosition(x, topY).setScale(scl / LODS[lod]).setDepth(depth);
+        o.funnel.setCrop(0, 0, 400, Math.max(2, Math.round(160 * LODS[lod] * frac)));
+        o.whirl.setVisible(true).setTexture('atlas', 'whirl_' + fs).setPosition(x, y).setScale(scl).setDepth(depth - 1);
+        o.dust.setVisible(false); o.bite.setVisible(false);
+        for (k = 0; k < 4; k++) o.debris[k].setVisible(false);
+      } else {
+        o.funnel.setVisible(true).setTexture('atlas', funnelFrame(tn.tier, lod, f)).setOrigin(0.5, 1).setPosition(x, y).setScale(scl / LODS[lod]).setDepth(depth).setCrop();
+        o.dust.setVisible(true).setTexture('atlas', 'dust_' + (Math.floor(timeMs / 140) % 3)).setPosition(x, y).setScale(scl * (tn.tier === 2 ? 1.5 : tn.tier === 1 ? 1.2 : 0.9)).setDepth(depth - 1);
+        o.bite.setVisible(sc.fx).setPosition(x, y - Math.round(scl)).setScale(Math.floor(timeMs / 166) % 2 ? 1 : 1.5).setAlpha(0.85).setDepth(depth + 2);   // the bright contact, 6 Hz
+        o.whirl.setVisible(false);
+        for (k = 0; k < 4; k++){
+          var ang = timeMs / 260 + k * Math.PI / 2;
+          var db = o.debris[k];
+          db.setVisible(true).setTexture('atlas', 'debris' + ((k + Math.floor(timeMs / 200)) % 2)).setPosition(x + Math.round(Math.cos(ang) * 14 * scl), y - Math.round(2 + Math.abs(Math.sin(ang)) * 10 * scl)).setScale(Math.max(0.6, scl)).setDepth(depth + 1);
+        }
+      }
+    }
+    for (var id in v.torn){ if (!seen[id]){ var oo = v.torn[id]; oo.scud.destroy(); oo.funnel.destroy(); oo.dust.destroy(); oo.whirl.destroy(); oo.debris.forEach(function (d){ d.destroy(); }); delete v.torn[id]; } }
+  }
+
+  function syncHail(sc, timeMs){
+    var L = sc.L, v = sc.view, s = sc.sim, seen = {};
+    for (var i = 0; i < s.hails.length; i++){
+      var h = s.hails[i], zr = h.x - s.xcam, d = zToD(zr), p = proj(L, h.u, d), scl = clamp(d, 0.05, 1.15);
+      var o = v.hail[h.id];
+      if (!o){
+        o = v.hail[h.id] = { ring: sc.add.image(0, 0, 'atlas', 'hail_ring').setOrigin(0.5, 0.5).setDepth(1200).setVisible(false), stone: sc.add.image(0, 0, 'atlas', 'hail0').setDepth(2700), shadow: sc.add.image(0, 0, 'atlas', 'shadow_s').setDepth(1190), g: sc.add.graphics().setDepth(2690) };
+      }
+      seen[h.id] = true;
+      var x = Math.round(p.x), y = Math.round(p.y), fall = clamp(h.age / SC.HAIL_FALL_S, 0, 1);
+      var pulse = 0.55 + 0.45 * Math.sin(timeMs / (260 - 160 * fall));
+      // the telegraph (drawn ABOVE the van and the funnels): a crisp target ring that grows as the stone falls, a fall line, the stone
+      var rx = Math.round(12 * scl * (0.8 + 0.5 * fall)), ry = Math.max(2, Math.round(rx * 0.4));
+      var colr = fall > 0.7 ? 0xffd0c0 : 0xffffff;
+      o.g.clear();
+      // the stone's shadow grows on the road as it falls (the link between the ring and the stone) + an amber centre mark
+      var sw = Math.max(1, Math.round(4 * scl * fall));
+      o.g.fillStyle(0x0b0a16, 0.45); o.g.fillEllipse(x, y, rx * 2 + 2, ry * 2 + 2);
+      o.g.fillStyle(0x06050c, 0.7); o.g.fillEllipse(x, y, sw * 2, Math.max(2, sw));
+      o.g.fillStyle(0xefa93c, 0.8 + 0.2 * pulse); o.g.fillRect(x - 1, y, 2, 1);
+      o.g.lineStyle(1, fall > 0.5 ? 0xefa93c : 0xbfe8ff, 0.6 + 0.3 * pulse); o.g.strokeEllipse(x, y, rx, ry);   // amber = warning
+      var sy = Math.round(y - (1 - fall) * 70 * scl - 4 * scl), sx = x + Math.round(Math.sin(timeMs / 120) * 2 * scl);
+      // motion dashes ABOVE the stone (reads as falling, not as a pole)
+      o.g.lineStyle(1, 0xa9c8cc, 0.45 + 0.3 * pulse); o.g.lineBetween(sx, sy - 5, sx, sy - 5 - Math.round(8 * scl));
+      // a dashed outer ring (12 dashes) + a thin inner ellipse
+      var N = 8; o.g.lineStyle(fall > 0.4 ? 2 : 1, colr, 0.7 + 0.3 * pulse);
+      for (var k = 0; k < N; k++){ var a0 = k * Math.PI * 2 / N, a1 = a0 + Math.PI * 2 / N * 0.55; o.g.lineBetween(Math.round(x + rx * Math.cos(a0)), Math.round(y + ry * Math.sin(a0)), Math.round(x + rx * Math.cos(a1)), Math.round(y + ry * Math.sin(a1))); }
+      o.shadow.setPosition(x, y).setScale(scl).setAlpha(0.3 + 0.4 * fall);
+      o.stone.setTexture('atlas', Math.floor(timeMs / 90) % 2 ? 'hail0' : 'hail1').setPosition(sx, sy).setScale(scl * (1.5 + 0.6 * fall)).setDepth(2700);
+    }
+    for (var id in v.hail){ if (!seen[id]){ var oo = v.hail[id]; oo.ring.destroy(); oo.stone.destroy(); oo.shadow.destroy(); oo.g.destroy(); delete v.hail[id]; } }
+  }
+  function syncTokens(sc, timeMs){
+    var L = sc.L, v = sc.view, s = sc.sim, seen = {};
+    for (var i = 0; i < s.tokens.length; i++){
+      var k = s.tokens[i], zr = k.x - s.xcam, d = zToD(zr), p = proj(L, k.u, d), scl = clamp(d, 0.05, 1.15);
+      var o = v.tok[k.id];
+      if (!o) o = v.tok[k.id] = { img: sc.add.image(0, 0, 'atlas', k.kind + '0').setOrigin(0.5, 0.5), shadow: sc.add.image(0, 0, 'atlas', 'shadow_s') };
+      seen[k.id] = true;
+      var x = Math.round(p.x), y = Math.round(p.y), bob = Math.round(Math.sin(timeMs / 300 + k.ph) * 2 * scl);
+      var depth = Math.round(d * 1000);
+      scl = Math.max(scl, 0.9);
+      o.img.setTexture('atlas', k.kind + (Math.floor(timeMs / 220) % 2)).setPosition(x, y - Math.round(14 * scl) + bob).setScale(scl).setDepth(2400);   // the goal stays readable over a passing funnel (the readability gate)
+      o.shadow.setPosition(x, y).setScale(scl).setDepth(depth - 2).setAlpha(0.5);
+    }
+    for (var id in v.tok){ if (!seen[id]){ var oo = v.tok[id]; oo.img.destroy(); oo.shadow.destroy(); delete v.tok[id]; } }
+  }
+  function syncProbes(sc, timeMs){
+    var L = sc.L, v = sc.view, s = sc.sim, seen = {}, beam = v.beamG;
+    beam.clear(); beam.lineStyle(1, 0x5fd3d8, 0.75);
+    for (var i = 0; i < s.probes.length; i++){
+      var p = s.probes[i], zr = p.x - s.xcam, d = zToD(zr), pp = proj(L, p.u, d), scl = clamp(d, 0.05, 1.15);
+      var o = v.probe[p.id];
+      if (!o) o = v.probe[p.id] = { img: sc.add.image(0, 0, 'atlas', 'probe_fall0').setOrigin(0.5, 1), shadow: sc.add.image(0, 0, 'atlas', 'shadow_s'), lockPulseT: -1, g: sc.add.graphics().setDepth(2760) };
+      seen[p.id] = true;
+      var x = Math.round(pp.x), y = Math.round(pp.y), depth = Math.round(d * 1000) + 2, frame;
+      var armedH = 34;                                                 // the arc frames are 36x34 with the tripod at rows 9..24
+      if (p.state === 'fall'){ frame = Math.floor(timeMs / 80) % 2 ? 'probe_fall0' : 'probe_fall1'; o.img.setOrigin(0.5, 1); y = y - Math.round((1 - p.age / SC.PROBE_FALL_S) * 16 * scl); }
+      else if (p.state === 'arming'){ frame = 'probe_land'; o.img.setOrigin(0.5, 15 / 16); }
+      else {
+        o.img.setOrigin(0.5, 24 / 34);                                 // the tripod's feet sit exactly on the projected row
+        var bottomRows = 24;
+        if (p.state === 'armed' || p.state === 'read') frame = 'probe_body';
+        else frame = 'probe_quiet';
+        // the lock beam: from the sensor head to the funnel contact
+        if (p.locked != null && (p.state === 'armed' || p.state === 'read')){
+          var tn = null; for (var q = 0; q < s.tornadoes.length; q++) if (s.tornadoes[q].id === p.locked) tn = s.tornadoes[q];
+          if (tn){
+            var td = zToD(tn.x - s.xcam), tp = proj(L, tn.u, td);
+            var hx = x, hy = Math.round(y - 15 * scl);              // the sensor head (the eye)
+            var bx = Math.round(tp.x), by = Math.round(tp.y - 10 * clamp(td, 0.2, 1.15));
+            // a thin DASHED tether (a solid line read as a laser): 3 px dash, 3 px gap, travelling toward the contact
+            var len = Math.hypot(bx - hx, by - hy), ux = (bx - hx) / len, uy = (by - hy) / len, off = (timeMs / 12) % 6;
+            for (var dd = off; dd < len; dd += 6){ var e2 = Math.min(len, dd + 3); beam.lineBetween(Math.round(hx + ux * dd), Math.round(hy + uy * dd), Math.round(hx + ux * e2), Math.round(hy + uy * e2)); }
+            beam.fillStyle(0xd8fff8, 0.9); beam.fillCircle(bx, by, 2);
+          }
+        }
+      }
+      o.img.setTexture('atlas', frame).setPosition(x, y).setScale(scl * (frame === 'probe_body' || frame === 'probe_quiet' ? 1 : 0.9)).setDepth(2650 + depth - 1000);   // the probe reads over a passing funnel
+      // the cyan signal: crisp Graphics arcs (a baked arc frame aliasing at 1.4x read as garbled glyphs); the eye sits 15 px up the mast
+      o.g.clear();
+      if (frame === 'probe_body'){
+        var ex = x, ey = Math.round(y - 15 * scl), k = 0.78;
+        var eyeFlash = (p.locked != null || p.state === 'read') && Math.floor(timeMs / 125) % 2 === 0;
+        o.g.fillStyle(eyeFlash ? 0xd8fff8 : 0x5fd3d8, 1); o.g.fillRect(ex - 2, ey - 1, 4, 2);
+        o.g.lineStyle(Math.max(1, Math.round(scl)), 0x5fd3d8, 0.9);
+        var rings = (p.locked == null && p.state === 'armed') ? [6 + 7 * ((timeMs % 400) / 400)] : [7, 12];
+        for (var ri = 0; ri < rings.length; ri++){
+          var r = rings[ri] * scl, steps = 28;
+          for (var q = 0; q < steps; q++){
+            var a0 = (-20 + 340 * q / steps) * Math.PI / 180, a1 = (-20 + 340 * (q + 1) / steps) * Math.PI / 180;
+            o.g.lineBetween(Math.round(ex + Math.cos(a0) * r), Math.round(ey - Math.sin(a0) * r * k), Math.round(ex + Math.cos(a1) * r), Math.round(ey - Math.sin(a1) * r * k));
+          }
+        }
+      }
+      o.shadow.setPosition(x, Math.round(pp.y)).setScale(scl * 0.9).setDepth(depth - 3).setAlpha(0.55).setVisible(p.state !== 'fall');
+    }
+    for (var id in v.probe){ if (!seen[id]){ var oo = v.probe[id]; oo.img.destroy(); oo.shadow.destroy(); oo.g.destroy(); delete v.probe[id]; } }
+  }
+
+  // ---------------- fx (pops, splashes, pulses) ----------------
+  Seq.prototype.pop = function (x, y, str, color){
+    if (!this.view) return;
+    var t = new BmText(this, Math.round(x), Math.round(y), str, 1, color, 5100).setAlign('center');
+    this.fx.push({ kind: 'pop', t: this.sim.t, dur: 0.9, obj: t, x: x, y: y });
+  };
+  Seq.prototype.burst = function (x, y, n, color, spread){
+    if (!this.fxOn || !this.view) return;
+    var v = this.view;
+    for (var i = 0; i < v.spray.length && n > 0; i++){
+      var p = v.spray[i]; if (p.visible) continue;
+      p.setVisible(true).setPosition(x, y).setTint(color).setAlpha(0.95).setScale(1);
+      p.vx = rnd(-spread, spread); p.vy = rnd(-spread * 1.4, -spread * 0.2); p.life = rnd(0.25, 0.45); n--;
+    }
+  };
+  Seq.prototype.splashAt = function (x, y, scl){
+    var im = this.add.image(Math.round(x), Math.round(y), 'atlas', 'splash0').setOrigin(0.5, 1).setDepth(3000).setScale(scl);
+    this.fx.push({ kind: 'splash', t: this.sim.t, dur: 0.32, obj: im });
+  };
+  Seq.prototype.pulseToRadar = function (x, y){
+    var h = this.view.hud;
+    var im = this.add.image(Math.round(x), Math.round(y), 'atlas', 'pulse_dot').setDepth(5003).setScale(1);
+    this.fx.push({ kind: 'pulse', t: this.sim.t, dur: 0.45, obj: im, x0: x, y0: y, x1: h.radar.x, y1: h.radar.y });
+  };
+  function syncFx(sc, timeMs){
+    var now = sc.sim.t, fx = sc.fx;
+    for (var i = fx.length - 1; i >= 0; i--){
+      var f = fx[i], k = clamp((now - f.t) / f.dur, 0, 1);
+      if (k >= 1){ if (f.obj && f.obj.destroy) f.obj.destroy(); if (f.obj && f.obj.c) f.obj.c.destroy(); fx.splice(i, 1); continue; }
+      if (f.kind === 'pop'){ f.obj.c.y = Math.round(f.y - 22 * k); f.obj.c.setAlpha(k < 0.75 ? 1 : (1 - k) / 0.25); f.obj.c.x = Math.round(f.x - f.obj.w / 2); }
+      else if (f.kind === 'splash'){ f.obj.setFrame('splash' + Math.min(2, Math.floor(k * 3))); f.obj.setAlpha(1 - k * 0.5); }
+      else if (f.kind === 'pulse'){ f.obj.setPosition(Math.round(lerp(f.x0, f.x1, k)), Math.round(lerp(f.y0, f.y1, k) - Math.sin(k * Math.PI) * 20)).setAlpha(1 - k * 0.3).setScale(1 + Math.sin(k * Math.PI) * 1.5); }
+      else if (f.kind === 'flash'){ f.obj.setVisible(k < 0.6).setAlpha((1 - k) * 0.9); }
+      else if (f.kind === 'bolt'){ f.obj.setAlpha(1 - k); }
+      else if (f.kind === 'vig'){ f.obj.alpha = 1 - k; }
+    }
+    // vignette of danger
+    var g = sc.view.vigG, s = sc.sim; g.clear();
+    var prox = 0;
+    for (var j = 0; j < s.tornadoes.length; j++){ var tn = s.tornadoes[j]; if (tn.state !== 'active') continue; var zr = tn.x - s.xcam; var dz = Math.abs(s.gap - zr); var du = Math.abs(s.u - tn.u); prox = Math.max(prox, clamp(1 - Math.hypot(dz / 10, du / 0.6), 0, 1)); }
+    if (prox > 0.25 && !RM){ g.fillStyle(0xff3020, 0.35 * (prox - 0.25) / 0.75 * (0.7 + 0.3 * Math.sin(timeMs / 60))); g.fillRect(0, 0, sc.L.W, 3); g.fillRect(0, sc.L.H - 3, sc.L.W, 3); g.fillRect(0, 0, 3, sc.L.H); g.fillRect(sc.L.W - 3, 0, 3, sc.L.H); }
+    for (var q = fx.length - 1; q >= 0; q--){ if (fx[q].vigAlpha != null){} }
+  }
+
+  function drawThreatTick(sc, timeMs){
+    var g = sc.view.hud.tick, s = sc.sim, L = sc.L; g.clear();
+    var dv = ZC / s.gap, pv = proj(L, s.u, dv), vs = 0.75 * clamp(dv, 0.05, 1.15);
+    var vanTop = pv.y - 52 * vs, vanHalf = 24 * vs;
+    for (var i = 0; i < s.tornadoes.length; i++){
+      var tn = s.tornadoes[i]; if (tn.state !== 'active') continue;
+      var zr = tn.x - s.xcam, pc = proj(L, tn.u, zToD(zr));
+      var occluded = pc.y > vanTop && pc.y < pv.y + 2 && Math.abs(pc.x - pv.x) < vanHalf;   // the contact hides behind the drawn van
+      if (occluded){
+        var pulse = Math.floor(timeMs / 160) % 2 === 0;
+        var x = Math.round(clamp(pc.x, pv.x - vanHalf + 6, pv.x + vanHalf - 6));
+        g.fillStyle(pulse ? 0xefa93c : 0xfff2c8, 1);                       // amber = warnings
+        g.fillTriangle(x, Math.round(vanTop - 2), x - 5, Math.round(vanTop - 10), x + 5, Math.round(vanTop - 10));
+        g.fillStyle(0x1a1626, 1); g.fillRect(x - 6, Math.round(vanTop - 12), 12, 1);
+      }
+    }
+  }
+
+  function drawDebug(sc){
+    var g = sc.view.debugG; if (!sc.debugOn){ g.setVisible(false); if (sc.view.dbg){ sc.view.dbg.destroy(); sc.view.dbg = null; } return; }
+    g.setVisible(true); g.clear();
+    var L = sc.L, s = sc.sim;
+    // projection rows + u lines
+    g.lineStyle(1, 0x35e0d0, 0.25);
+    for (var d = 0.2; d <= L.dBottom; d += 0.2){ var y = Math.round(L.horizon + d * L.roadH); g.lineBetween(0, y, L.W, y); g.fillStyle(0x9ff0d2, 0.8); g.fillRect(1, y + 1, 14, 1); }
+    for (var u = -1; u <= 1; u += 0.5){ var a = proj(L, u, 0.05), b = proj(L, u, L.dBottom); g.lineStyle(1, 0xffd23f, 0.25); g.lineBetween(Math.round(a.x), Math.round(a.y), Math.round(b.x), Math.round(b.y)); }
+    // footprints: van rect, funnel circles, hail circles, token boxes, probe lock radius
+    var dv = ZC / s.gap, pv = proj(L, s.u, dv);
+    g.lineStyle(1, 0x7cffb0, 1); g.strokeRect(Math.round(pv.x - SC.VAN_HW * L.rhw1 * dv), Math.round(pv.y - 4), Math.round(2 * SC.VAN_HW * L.rhw1 * dv), 6);
+    g.lineStyle(1, 0xff4d3a, 1);
+    for (var i = 0; i < s.tornadoes.length; i++){ var tn = s.tornadoes[i]; var T = SC.TIERS[tn.tier]; var d2 = zToD(tn.x - s.xcam), p2 = proj(L, tn.u, d2); if (tn.state === 'active') g.strokeCircle(Math.round(p2.x), Math.round(p2.y), Math.round(T.r * L.rhw1 * d2)); else { g.lineStyle(1, 0xffd23f, 0.8); g.strokeCircle(Math.round(p2.x), Math.round(p2.y), Math.round(T.r * L.rhw1 * d2)); g.lineStyle(1, 0xff4d3a, 1); } }
+    g.lineStyle(1, 0xbfe8ff, 1);
+    for (i = 0; i < s.hails.length; i++){ var h = s.hails[i]; var d3 = zToD(h.x - s.xcam), p3 = proj(L, h.u, d3); g.strokeCircle(Math.round(p3.x), Math.round(p3.y), Math.round((SC.HAIL_R + SC.VAN_HW) * L.rhw1 * d3)); }
+    for (i = 0; i < s.probes.length; i++){ var pr = s.probes[i]; var d4 = zToD(pr.x - s.xcam), p4 = proj(L, pr.u, d4); g.lineStyle(1, 0x35e0d0, 0.9); g.strokeCircle(Math.round(p4.x), Math.round(p4.y), Math.round(SC.READ_R / 5 * L.rhw1 * d4)); }
+    // state text
+    var txt = 'T ' + s.t.toFixed(2) + '  U ' + s.u.toFixed(2) + '  GAP ' + s.gap.toFixed(2) + '  V ' + s.v.toFixed(1) + '  ' + L.key.toUpperCase() + ' x' + L.zoom.toFixed(2);
+    if (sc.view.dbg) sc.view.dbg.destroy();
+    sc.view.dbg = new BmText(sc, 2, L.H - 9, txt, 1, 0x9ff0d2, 9001).setAlign('left');
+  }
+
+  // ---------------- HUD sync ----------------
+  function syncHud(sc, timeMs){
+    var h = sc.view.hud, s = sc.sim, L = sc.L;
+    for (var i = 0; i < 3; i++) h.hearts[i].setTexture('atlas', i < s.lives ? 'heart' : 'heart_off');
+    var scoreStr = String(Math.min(99999, s.score)).padStart(5, '0');
+    if (scoreStr !== h.score.str) h.score.set(scoreStr);
+    var tl = Math.max(0, Math.ceil(SC.CHASE_TIME - s.t)), m = Math.floor(tl / 60), ss = tl % 60;
+    var tstr = m + ':' + String(ss).padStart(2, '0');
+    if (tstr !== h.timer.str) h.timer.set(tstr, tl <= 15 ? 0xff6a5a : 0xbfe8ff);
+    // radar: top-down, up = ahead, the van at the lower third, 40 m range
+    h.sweep.setRotation(timeMs / 1000 * 1.6 % (Math.PI * 2));
+    var R = 20, cx = 0, cy = 8;
+    var blips = [], n = 0;
+    // top-down corridor: 1 u = 11 px across, metres ahead of the van's row = up at 0.55 px/m
+    var addBlip = function (u, zrel, color, size, bright){ blips.push({ x: cx + u * 11, y: cy - (zrel - 16) * 0.55, color: color, size: size, bright: bright }); };
+    for (var i = 0; i < s.tornadoes.length; i++){ var tn = s.tornadoes[i]; addBlip(tn.u, tn.x - s.xcam, tn.state === 'active' ? 0xff4d3a : 0xffd23f, 1 + tn.tier * 0.4, tn.state === 'active'); }
+    for (i = 0; i < s.hails.length; i++){ var hl = s.hails[i]; addBlip(hl.u, hl.x - s.xcam, 0xbfe8ff, 0.7, false); }
+    for (i = 0; i < s.tokens.length; i++){ var tk = s.tokens[i]; addBlip(tk.u, tk.x - s.xcam, tk.kind === 'balloon' ? 0x38b6e0 : 0xffd23f, 0.7, false); }
+    for (i = 0; i < s.probes.length; i++){ var pb = s.probes[i]; addBlip(pb.u, pb.x - s.xcam, 0x35e0d0, 0.9, pb.state === 'armed' || pb.state === 'read'); }
+    for (i = 0; i < blips.length && i < h.blips.length; i++){
+      var b = blips[i], img = h.blips[i];
+      var ang = Math.atan2(b.y, b.x), sa = timeMs / 1000 * 1.6 % (Math.PI * 2);
+      var lit = b.bright || Math.abs(((ang - sa) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)) < 0.9;
+      var rr = Math.hypot(b.x, b.y); if (rr > R - 3){ b.x *= (R - 3) / rr; b.y *= (R - 3) / rr; }
+      img.setVisible(true).setPosition(Math.round(b.x), Math.round(b.y)).setTint(b.color).setScale(b.size * (lit ? 1 : 0.7)).setAlpha(lit ? 1 : 0.55);
+    }
+    for (i = blips.length; i < h.blips.length; i++) h.blips[i].setVisible(false);
+    // the van marker at the centre-bottom
+    if (!h.vanMark){ h.vanMark = sc.add.image(0, 0, 'atlas', 'blip').setDepth(5001); h.radar.add(h.vanMark); }
+    h.vanMark.setPosition(0, cy).setTint(0xffffff).setScale(1);
+    // pad mode: cooldown gauges at the HUD (DROP / BOOST), draining bars at the icon edges
+    if (h.gauges){
+      var g = h.gauges.g; g.clear();
+      var fa = clamp(s.probeCool / 1.1, 0, 1), fb = clamp(s.boostCool / 5.0, 0, 1), bt = clamp(s.boostT / 1.4, 0, 1);
+      function bar(x, y, w, fracReady, colr){ g.fillStyle(0x1a1d3a, 1); g.fillRect(x, y, w, 5); g.lineStyle(1, 0x6e6a9e, 1); g.strokeRect(x - 0.5, y - 0.5, w + 1, 6); g.fillStyle(colr, 1); g.fillRect(x + 1, y + 1, Math.max(0, Math.round((w - 2) * fracReady)), 3); }
+      bar(m + 20, 52, 44, 1 - fa, fa > 0.02 ? 0xf4eedc : 0x9ff0d2);
+      bar(m + 20, 74, 44, 1 - fb, bt > 0 ? 0xffd23f : (fb > 0.02 ? 0xf4eedc : 0x9ff0d2));
+      h.gauges.dropIco.setTint(fa > 0.02 ? 0x6e6a9e : 0xffffff); h.gauges.boostIco.setTint(bt > 0 ? 0xffd23f : fb > 0.02 ? 0x6e6a9e : 0xffffff);
+    }
+    // deck rings (DOM) are refreshed by the deck controller each frame
+    if (sc.deckCtl) sc.deckCtl.sync(s);
+  }
+
+  // ---------------- events -> fx + sound ----------------
+  Seq.prototype.consumeEvents = function (sinceT){
+    var s = this.sim, ev = s.events, i = this.evIdx;
+    if (sinceT != null){ i = 0; while (i < ev.length && ev[i].t < sinceT) i++; }
+    for (; i < ev.length; i++){
+      var e = ev[i], L = this.L, v = this.view;
+      switch (e.type){
+        case 'token': break;
+        case 'disturbance': AU.play('warn', 0.5); break;
+        case 'touchdown': { var d = zToD(e.z), p = proj(L, this.findTornadoU(e.id) || 0, d); AU.play('touchdown', 0.7); this.burst(p.x, p.y, 6, 0xc6ae8a, 40); break; }
+        case 'active': break;
+        case 'hail-ring': break;
+        case 'pickup': { var pk = this.lastPos('token', e.id) || { x: L.W / 2, y: L.horizon + L.roadH * 0.8 }; AU.play(e.kind === 'balloon' ? 'balloon' : 'pickup', 0.7); this.pop(pk.x, pk.y - 22, '+' + e.pts, e.kind === 'balloon' ? 0x7ee7ff : 0xffd23f); this.burst(pk.x, pk.y - 10, 6, e.kind === 'balloon' ? 0x7ee7ff : 0xffd23f, 50); break; }
+        case 'lightning': this.lightning(); break;
+        case 'HIT': { AU.play(e.by === 'hail' ? 'hailHit' : 'hit', 0.85); var pv = this.vanPos(); this.pop(pv.x, pv.y - 70, 'OUCH!', 0xff6b5e); this.burst(pv.x, pv.y - 30, 10, 0xffd23f, 80); if (!RM) this.cameras.main.shake(200, 0.006); this.hitstop = 0.06; var vg = this.add.rectangle(0, 0, L.W, L.H, 0xff3020, 0.28).setOrigin(0, 0).setDepth(4500); this.fx.push({ kind: 'vig', t: s.t, dur: 0.3, obj: vg }); break; }
+        case 'hail-land': { var d = zToD(e.z), p = proj(L, e.u, d); this.splashAt(p.x, p.y, clamp(d, 0.3, 1.15)); this.burst(p.x, p.y, 5, 0xeaf4ff, 60); AU.play('probeLand', 0.25, 1.6); break; }
+        case 'drop': AU.play('drop', 0.8); break;
+        case 'probe-land': { var d = zToD(e.z), p = proj(L, e.u, d); AU.play('probeLand', 0.8); this.splashAt(p.x, p.y, clamp(d, 0.3, 1.15)); this.burst(p.x, p.y, 5, 0xc6ae8a, 40); break; }
+        case 'probe-armed': AU.play('probeArm', 0.7); break;
+        case 'lock': { this.lockAt = s.t; AU.play('lock', 0.8); break; }       // the lock pulse; the chirp lands on confirm (0.12 s later in the script)
+        case 'confirm': { var pp = this.probePos(e.id) || { x: L.W / 2, y: L.H - 20 }; AU.play('confirm', 0.9); this.pulseToRadar(pp.x, pp.y - 10); this.pop(Math.min(L.W - 36, pp.x + 46), pp.y - 46, (e.read === 'direct' || e.dmin <= 3.5 ? 'DIRECT +' : 'DATA +') + e.pts, 0x9ffff2); this.burst(pp.x, pp.y - 10, 10, 0x35e0d0, 60); if (s.score > this.hi){ this.hi = s.score; this.saveHi(); } break; }
+        case 'probe-quiet': AU.play('quiet', 0.6); break;
+        case 'boost': { AU.play('boost', 0.9); var pv = this.vanPos(); this.burst(pv.x, pv.y - 4, 8, 0xffd23f, 70); break; }
+        case 'probe-denied': case 'boost-denied': AU.play('denied', 0.5); break;
+        case 'win': AU.play('win', 0.9); this.showOver(true); break;
+        case 'lose': AU.play('lose', 0.9); if (!RM) this.cameras.main.shake(300, 0.008); this.showOver(false); break;
+      }
+    }
+    this.evIdx = i;
+  };
+  Seq.prototype.findTornadoU = function (id){ var s = this.sim; for (var i = 0; i < s.tornadoes.length; i++) if (s.tornadoes[i].id === id) return s.tornadoes[i].u; return null; };
+  Seq.prototype.vanPos = function (){ var s = this.sim, L = this.L; return proj(L, s.u, ZC / s.gap); };
+  Seq.prototype.probePos = function (id){ var s = this.sim, L = this.L; for (var i = 0; i < s.probes.length; i++) if (s.probes[i].id === id) return proj(L, s.probes[i].u, zToD(s.probes[i].x - s.xcam)); return null; };
+  Seq.prototype.lastPos = function (kind, id){ var o = this.view && this.view.tok[id]; return o ? { x: o.img.x, y: o.img.y + 14 } : null; };
+  Seq.prototype.lightning = function (){
+    var L = this.L, v = this.view, r = this.fxRng;
+    var x = Math.round(L.W * (0.15 + r() * 0.7)), top = Math.round(L.horizon - 34), bot = L.horizon;
+    var g = this.add.graphics().setDepth(3450);
+    g.lineStyle(2, 0xeaf2ff, 0.95); g.beginPath(); g.moveTo(x, top);
+    var bx = x; for (var sN = 0; sN < 6; sN++){ bx += Math.round((r() - 0.5) * 18); g.lineTo(bx, Math.round(top + (bot - top) * (sN + 1) / 6)); }
+    g.strokePath();
+    this.fx.push({ kind: 'bolt', t: this.sim.t, dur: 0.14, obj: g });
+    if (!RM){ this.view.flash.setPosition(x, Math.round(L.horizon - 22)).setDisplaySize(120, 70).setVisible(true); this.fx.push({ kind: 'flash', t: this.sim.t, dur: 0.3, obj: this.view.flash }); this.view.cloudBase.setTint(0xb9c3ff); var self = this; this.time.delayedCall(160, function (){ if (self.view) self.view.cloudBase.clearTint(); }); this.cameras.main.shake(120, 0.003); }
+    var self2 = this; this.time.delayedCall(320, function (){ AU.play('thunder', 0.7); });
+  };
+  Seq.prototype.saveHi = function (){ try { localStorage.setItem(SAVE_KEY, String(this.hi)); } catch (e){} };
+  Seq.prototype.showOver = function (won){
+    if (this.overShown) return; this.overShown = true;
+    if (this.sim.score > this.hi){ this.hi = this.sim.score; this.saveHi(); }
+    AU.stopEngine();
+    var L = this.L, s = this.sim, c = this.add.container(L.W / 2, L.H / 2).setDepth(6000);
+    var pw = L.key === 'p' ? 150 : 220, ph = L.key === 'p' ? 70 : 56;
+    var dim = this.add.rectangle(0, 0, L.W, L.H, 0x0b0a16, 0.55).setOrigin(0.5).setInteractive();
+    dim.on('pointerdown', function (){ root.GAME.replay(); });
+    this.add.rectangle(0, 0, pw, ph, 0x1a1d3a, 0.96).setStrokeStyle(1, 0x6e6a9e).setDepth(6001).setPosition(L.W / 2, L.H / 2);
+    var t1 = new BmText(this, L.W / 2, L.H / 2 - ph / 2 + 8, won ? 'STORM CHASED!' : 'BLOWN AWAY!', 2, won ? 0x9ff0d2 : 0xff6b5e, 6002).setAlign('center');
+    var t2 = new BmText(this, L.W / 2, L.H / 2 - 8, 'DATA ' + String(s.score).padStart(5, '0'), 2, 0xffd23f, 6002).setAlign('center');
+    var t3 = new BmText(this, L.W / 2, L.H / 2 + 10, 'BEST ' + String(this.hi).padStart(5, '0') + (s.score >= this.hi && s.score > 0 ? ' !' : ''), 1, 0xf4f6f8, 6002).setAlign('center');
+    var t4 = new BmText(this, L.W / 2, L.H / 2 + ph / 2 - 10, padMode() ? 'PRESS A TO REPLAY' : 'TAP OR PRESS A TO REPLAY', 1, 0x8c86c4, 6002).setAlign('center');
+    this.view.hud.over = [t1, t2, t3, t4, dim];
+    this.overDim = dim;
+  };
+
+  // ---------------- input ----------------
+  Seq.prototype.applyInput = function (){
+    var x = 0, y = 0, k = this.keys, d = this.deckHeld || { x: 0, y: 0 };
+    if (k.left) x -= 1; if (k.right) x += 1; if (k.up) y -= 1; if (k.down) y += 1;
+    if (Math.abs(d.x) > Math.abs(x)) x = d.x; if (Math.abs(d.y) > Math.abs(y)) y = d.y;
+    if (root.PAD){ var a = root.PAD.axis(); if (Math.abs(a.x) > Math.abs(x)) x = a.x; if (Math.abs(a.y) > Math.abs(y)) y = a.y; }
+    if (x !== 0 || y !== 0) this.goLive();    // any live steering (stick, D-pad, keys, deck) takes over from the replay
+    if (this.sim.script) return;              // replay: the sim reads the script itself
+    this.sim.ix = x; this.sim.iy = y;
+  };
+  Seq.prototype.goLive = function (){
+    if (!this.live){ this.live = true; this.sim.script = null; }
+  };
+  Seq.prototype.press = function (btn){
+    if (this.paused){ this.setPaused(false); return; }
+    if (this.sim.over){ this.replay(); return; }
+    this.goLive(); this.sim.press(btn);
+  };
+  Seq.prototype.replay = function (){
+    this.live = false; this.overShown = false;
+    if (this.view && this.view.hud.over){ this.view.hud.over.forEach(function (o){ if (o.c) o.c.destroy(); else o.destroy(); }); this.view.hud.over = null; }
+    this.fx.forEach(function (f){ if (f.obj){ if (f.obj.c) f.obj.c.destroy(); else if (f.obj.destroy) f.obj.destroy(); } }); this.fx = [];
+    this.sim = new SC.Sim(SC.SEED, SC.SCRIPT); this.evIdx = 0; this.acc = 0; this.hitstop = 0;
+    this.paused = false; document.body.classList.remove('paused');
+    if (this.view){ destroyView(this); buildView(this); refreshDeckIcons(); }
+    AU.startEngine(); AU.play('resume', 0.4);
+  };
+  Seq.prototype.seek = function (t){
+    // test harness: rebuild the sim with the script and step to t; replay the last 1.2 s of events so pops show
+    var s = new SC.Sim(SC.SEED, SC.SCRIPT);
+    var guard = 0; while (s.t < t && !s.over && guard++ < 20000) s.step(STEP);
+    this.sim = s; this.live = false; this.overShown = false; this.paused = false; this.hitstop = 0; this.acc = 0;
+    if (this.view && this.view.hud.over){ this.view.hud.over.forEach(function (o){ if (o.c) o.c.destroy(); else o.destroy(); }); this.view.hud.over = null; }
+    this.fx.forEach(function (f){ if (f.obj){ if (f.obj.c) f.obj.c.destroy(); else if (f.obj.destroy) f.obj.destroy(); } }); this.fx = [];
+    // position every actor view first so event fx can find them, then replay events
+    syncView(this, Math.round(t * 1000), true);
+    this.consumeEvents(Math.max(0, t - 1.2));
+    if (s.over) this.showOver(s.over === 'WIN');
+    document.body.classList.remove('paused');
+  };
+  Seq.prototype.setPaused = function (on){
+    if (on === this.paused || this.sim.over) return;
+    this.paused = on;
+    document.body.classList.toggle('paused', on);
+    var el = document.getElementById('pauseOverlay');
+    if (el) el.style.display = on ? 'flex' : 'none';
+    AU.setEngine(this.sim.v, this.sim.boostT > 0, !on); AU.play(on ? 'pause' : 'resume', 0.5);
+    if (!on) this.clearHeld();
+  };
+  Seq.prototype.toggleDebug = function (on){ this.debugOn = on == null ? !this.debugOn : !!on; if (this.view) this.view.debugG.setVisible(this.debugOn); var b = document.getElementById('tbDebug'); if (b) b.classList.toggle('on', this.debugOn); };
+  Seq.prototype.toggleFx = function (on){ this.fxOn = on == null ? !this.fxOn : !!on; var b = document.getElementById('tbFx'); if (b) b.classList.toggle('on', this.fxOn); };
+
+  function bindInput(sc){
+    var kb = sc.input.keyboard;
+    if (kb){
+      kb.on('keydown-LEFT', function (){ sc.goLive(); sc.keys.left = true; }); kb.on('keyup-LEFT', function (){ sc.keys.left = false; });
+      kb.on('keydown-RIGHT', function (){ sc.goLive(); sc.keys.right = true; }); kb.on('keyup-RIGHT', function (){ sc.keys.right = false; });
+      kb.on('keydown-UP', function (){ sc.goLive(); sc.keys.up = true; }); kb.on('keyup-UP', function (){ sc.keys.up = false; });
+      kb.on('keydown-DOWN', function (){ sc.goLive(); sc.keys.down = true; }); kb.on('keyup-DOWN', function (){ sc.keys.down = false; });
+      kb.on('keydown-A', function (){ sc.goLive(); sc.keys.left = true; }); kb.on('keyup-A', function (){ sc.keys.left = false; });
+      kb.on('keydown-D', function (){ sc.goLive(); sc.keys.right = true; }); kb.on('keyup-D', function (){ sc.keys.right = false; });
+      kb.on('keydown-G', function (){ sc.toggleDebug(); }); kb.on('keydown-F2', function (){ sc.toggleDebug(); });
+      kb.on('keydown-W', function (){ sc.goLive(); sc.keys.up = true; }); kb.on('keyup-W', function (){ sc.keys.up = false; });
+      kb.on('keydown-S', function (){ sc.goLive(); sc.keys.down = true; }); kb.on('keyup-S', function (){ sc.keys.down = false; });
+      kb.on('keydown-Z', function (){ sc.press('A'); }); kb.on('keydown-SPACE', function (){ sc.press('A'); }); kb.on('keydown-ENTER', function (){ sc.press('A'); });
+      kb.on('keydown-X', function (){ sc.press('B'); }); kb.on('keydown-SHIFT', function (){ sc.press('B'); });
+      kb.on('keydown-P', function (){ sc.setPaused(!sc.paused); }); kb.on('keydown-ESC', function (){ sc.setPaused(!sc.paused); });
+      kb.on('keydown-R', function (){ sc.replay(); });
+      kb.on('keydown-M', function (){ sc.toggleMute(); });
+    }
+    if (root.PAD){
+      root.PAD.on('A', function (){ sc.press('A'); });
+      root.PAD.on('B', function (){ sc.press('B'); });
+      root.PAD.on('START', function (){ sc.setPaused(!sc.paused); });
+      root.PAD.on('connect', function (){ sc.relayout(); });
+      root.PAD.on('disconnect', function (){ sc.clearHeld(); sc.relayout(); });
+    }
+    root.addEventListener('resize', function (){ sc.relayout(); });
+    document.addEventListener('fullscreenchange', function (){ setTimeout(function (){ sc.relayout(); }, 120); });
+  }
+  Seq.prototype.toggleMute = function (){ AU.setMuted(!AU.isMuted()); var b = document.getElementById('tbMute'); if (b) b.classList.toggle('on', AU.isMuted()); };
+
+  Seq.prototype.update = function (time, delta){
+    var dt = Math.min(delta, 100) / 1000;
+    var stepped = false;
+    if (!this.paused && !this.frozen){
+      if (this.hitstop > 0) this.hitstop -= dt;
+      else {
+        this.acc += dt; var n = 0;
+        while (this.acc >= STEP && n < 6){ this.applyInput(); this.sim.step(STEP); this.acc -= STEP; n++; stepped = true; }
+        if (stepped) this.consumeEvents();
+      }
+    }
+    if (this.view){
+      syncView(this, time);
+      syncHud(this, time);
+      AU.setEngine(this.sim.v, this.sim.boostT > 0, !this.paused && !this.frozen && !this.sim.over);
+    }
+    var st = document.getElementById('status'); if (st) st.textContent = (this.live ? 'LIVE ' : 'REPLAY ') + this.sim.t.toFixed(1) + 's';
+  };
+
+  // ---------------------------------------------------------------- DOM: toolbar, deck, pause overlay
+  function rng(a){ return function (){ a |= 0; a = a + 0x6D2B79F5 | 0; var t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  var ATLAS = null, ATLAS_IMG = new Image();
+  function refreshDeckIcons(){
+    if (!ATLAS || !root.game) return;
+    var tm = root.game.textures;
+    function setIcon(id, frame, scale){
+      var el = document.getElementById(id); if (!el) return;
+      var f = tm.get('atlas').get(frame); if (!f) return;
+      if (!ATLAS_IMG.src){ ATLAS_IMG.src = 'assets/atlas.png'; }
+      if (!ATLAS_IMG.complete){ ATLAS_IMG.onload = function (){ refreshDeckIcons(); }; return; }
+      var cv = document.createElement('canvas'); cv.width = f.width; cv.height = f.height;
+      var cx = cv.getContext('2d'); cx.imageSmoothingEnabled = false;
+      cx.drawImage(ATLAS_IMG, f.cutX, f.cutY, f.width, f.height, 0, 0, f.width, f.height);
+      el.src = cv.toDataURL('image/png');
+      el.style.width = f.width * scale + 'px'; el.style.height = f.height * scale + 'px';
+    }
+    var k3 = document.body.classList.contains('deck-compact') ? 2 : 3;
+    setIcon('btnAIcon', 'f_A', k3); setIcon('btnBIcon', 'f_B', k3);
+  }
+  function buildDom(sc){
+    var b = document.body;
+    b.classList.add('sc');
+    if (!document.getElementById('toolbar')){
+      var tb = document.createElement('div'); tb.id = 'toolbar';
+      tb.innerHTML = '<button id="tbReplay" title="Replay sequence 01 (R)">REPLAY</button>' +
+        '<button id="tbDebug" title="Debug overlay: projection rows, hit footprints (D)">DEBUG</button>' +
+        '<button id="tbFx" class="on" title="Toggle effects: rain, spray, reflections">FX</button>' +
+        '<button id="tbMute" title="Mute (M)">MUTE</button>' +
+        '<button id="tbFull" title="Fullscreen (F)">FULLSCREEN</button>' +
+        '<span id="status">SEQ 01 REPLAY</span>';
+      b.appendChild(tb);
+      document.getElementById('tbReplay').addEventListener('click', function (e){ e.preventDefault(); sc.replay(); });
+      document.getElementById('tbDebug').addEventListener('click', function (e){ e.preventDefault(); sc.toggleDebug(); });
+      document.getElementById('tbFx').addEventListener('click', function (e){ e.preventDefault(); sc.toggleFx(); });
+      document.getElementById('tbMute').addEventListener('click', function (e){ e.preventDefault(); sc.toggleMute(); });
+      document.getElementById('tbFull').addEventListener('click', function (e){ e.preventDefault(); requestFullscreen(b); });
+    }
+    if (!document.getElementById('deck')){
+      var dk = document.createElement('div'); dk.id = 'deck';
+      dk.innerHTML =
+        '<div id="dpad" aria-label="Steer: continuous D-pad"><div class="well"></div><div class="chev up"></div><div class="chev down"></div><div class="chev left"></div><div class="chev right"></div><div id="dpadNub"></div></div>' +
+        '<div id="btns">' +
+        '<button id="btnB" class="btn boost" aria-label="Boost"><svg viewBox="0 0 72 72"><circle class="track" cx="36" cy="36" r="33"/><circle class="ring" cx="36" cy="36" r="33"/></svg><img id="btnBIcon" class="icon" alt=""><span class="label">BOOST</span></button>' +
+        '<button id="btnA" class="btn drop" aria-label="Drop probe"><svg viewBox="0 0 80 80"><circle class="track" cx="40" cy="40" r="37"/><circle class="ring" cx="40" cy="40" r="37"/></svg><img id="btnAIcon" class="icon" alt=""><span class="label">DROP</span></button>' +
+        '</div>' +
+        '<button id="btnPause" aria-label="Pause">II</button>';
+      b.appendChild(dk);
+      bindDeck(sc, dk);
+    }
+    if (!document.getElementById('pauseOverlay')){
+      var po = document.createElement('div'); po.id = 'pauseOverlay';
+      po.innerHTML = '<div class="panel"><div class="t1">PAUSED</div><div class="t2" id="pauseHint">TAP TO RESUME</div></div>';
+      po.addEventListener('pointerdown', function (e){ e.preventDefault(); sc.setPaused(false); });
+      b.appendChild(po);
+    }
+    fetch('assets/atlas.json').then(function (r){ return r.json(); }).then(function (j){ ATLAS = j; refreshDeckIcons(); }).catch(function (){});
+  }
+  function requestFullscreen(el){
+    var p = null;
+    try { p = el.requestFullscreen({ navigationUI: 'hide' }); } catch (e){ p = null; }
+    if (p && p.then) p.then(function (){ setStatus('FULLSCREEN ON'); }, function (err){ setStatus('FULLSCREEN REFUSED: ' + (err && err.message ? err.message : err)); });
+    else setStatus('FULLSCREEN UNAVAILABLE');
+    var st = document.getElementById('status'); if (st && !p) st.textContent = 'FULLSCREEN UNAVAILABLE ON THIS BROWSER';
+  }
+  function setStatus(msg){ var el = document.getElementById('fsStatus'); if (!el){ el = document.createElement('div'); el.id = 'fsStatus'; document.body.appendChild(el); } el.textContent = msg; el.classList.add('show'); setTimeout(function (){ el.classList.remove('show'); }, 1800); }
+
+  function bindDeck(sc, dk){
+    var ctl = sc.deckCtl = { x: 0, y: 0, ptr: {} };
+    var dpad = document.getElementById('dpad'), nub = document.getElementById('dpadNub');
+    function dpadUpdate(e){
+      var r = dpad.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      var dx = e.clientX - cx, dy = e.clientY - cy, dist = Math.hypot(dx, dy), R = r.width / 2, dead = 10;
+      var k = clamp((dist - dead) / (R - dead - 6), 0, 1);
+      var nx = dist > dead ? dx / dist * k : 0, ny = dist > dead ? dy / dist * k : 0;
+      ctl.x = Math.abs(nx) < 0.08 ? 0 : nx; ctl.y = Math.abs(ny) < 0.08 ? 0 : ny;
+      var maxOff = R * 0.42; var off = Math.min(dist, maxOff);
+      nub.style.transform = 'translate(-50%,-50%) translate(' + (dist > 0 ? dx / dist * off : 0).toFixed(1) + 'px,' + (dist > 0 ? dy / dist * off : 0).toFixed(1) + 'px)';
+      sc.deckHeld = { x: ctl.x, y: ctl.y }; sc.goLive();
+    }
+    function dpadEnd(){ ctl.x = 0; ctl.y = 0; sc.deckHeld = { x: 0, y: 0 }; dpad.classList.remove('active'); nub.style.transform = 'translate(-50%,-50%)'; }
+    dpad.addEventListener('pointerdown', function (e){ e.preventDefault(); dpad.setPointerCapture(e.pointerId); dpad.classList.add('active'); AU.unlock(); if (sc.paused){ sc.setPaused(false); return; } dpadUpdate(e); });
+    dpad.addEventListener('pointermove', function (e){ if (dpad.classList.contains('active')) dpadUpdate(e); });
+    dpad.addEventListener('pointerup', dpadEnd); dpad.addEventListener('pointercancel', dpadEnd); dpad.addEventListener('lostpointercapture', dpadEnd);
+    function bindBtn(id, btn){
+      var el = document.getElementById(id);
+      el.addEventListener('pointerdown', function (e){ e.preventDefault(); e.stopPropagation(); el.setPointerCapture(e.pointerId); el.classList.add('down'); AU.unlock(); sc.press(btn); });
+      var up = function (){ el.classList.remove('down'); };
+      el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('lostpointercapture', up);
+      el.addEventListener('contextmenu', function (e){ e.preventDefault(); });
+    }
+    bindBtn('btnA', 'A'); bindBtn('btnB', 'B');
+    var pb = document.getElementById('btnPause');
+    pb.addEventListener('pointerdown', function (e){ e.preventDefault(); e.stopPropagation(); sc.setPaused(!sc.paused); });
+    dk.addEventListener('touchstart', function (e){ if (e.target.tagName !== 'BUTTON' && e.target.id !== 'dpad' && !dpad.contains(e.target)) e.preventDefault(); }, { passive: false });
+    ctl.sync = function (s){
+      var fa = clamp(s.probeCool / 1.1, 0, 1), fb = clamp(s.boostCool / 5.0, 0, 1), bt = clamp(s.boostT / 1.4, 0, 1);
+      var ra = document.querySelector('#btnA .ring'), rb = document.querySelector('#btnB .ring');
+      var C = 2 * Math.PI * 37, C2 = 2 * Math.PI * 33;
+      if (ra) ra.style.strokeDasharray = C;
+      if (rb) rb.style.strokeDasharray = C2;
+      var A = document.getElementById('btnA'), B = document.getElementById('btnB');
+      if (A) A.classList.toggle('cooling', fa > 0.02); if (B) B.classList.toggle('cooling', fb > 0.02 && bt <= 0); if (B) B.classList.toggle('boosting', bt > 0);
+      // the arc DRAINS while cooling (full cream ring right after the press -> empty); ready = a full mint ring
+      if (ra) ra.style.strokeDashoffset = fa > 0.02 ? C * (1 - fa) : 0;
+      if (rb) rb.style.strokeDashoffset = fb > 0.02 ? C2 * (1 - fb) : 0;
+      if (ra) ra.style.stroke = fa > 0.02 ? '#f4eedc' : '#9ff0d2';
+      if (rb) rb.style.stroke = bt > 0 ? '#ffffff' : (fb > 0.02 ? '#f4eedc' : '#9ff0d2');
+    };
+  }
+
+  root.SCSeq = { Seq: Seq, computeLayout: computeLayout, proj: proj, BmText: BmText, errors: errors, padMode: padMode };
+})(typeof window !== 'undefined' ? window : this);

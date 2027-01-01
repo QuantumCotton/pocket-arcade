@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Storm Chaser - rebuild - SEQUENCE 01</title>
+<style>
+  :root{ --deck0:#1a1d3a; --deck1:#262a4e; --deck2:#3a3d6e; --deck3:#4a4e86; --deck4:#6e6a9e; --deck5:#8c86c4; --mint:#9ff0d2; --cream:#f4eedc; --ink:#1a1626; --verm:#d23a2a; --amber:#ffb14e; }
+  html,body{margin:0;padding:0;height:100%;background:#14122a;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#f4f6f8}
+  body.sc{display:flex;flex-direction:column}
+  #stage{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:flex-start;position:relative;background:#14122a}
+  canvas{image-rendering:pixelated;image-rendering:crisp-edges;display:block}
+  /* ---------- toolbar (sequence tooling): under the deck in portrait, a top-centre overlay otherwise ---------- */
+  #toolbar{display:flex;align-items:center;gap:4px;height:30px;padding:0 6px;background:#1a1d3a;border-top:1px solid #3a3d6e;box-sizing:border-box;flex:0 0 auto;order:3;z-index:40}
+  #toolbar button{height:22px;padding:0 6px;border:1px solid #4a4e86;border-radius:11px;background:#262a4e;color:#8c86c4;font:700 9px/20px system-ui,sans-serif;letter-spacing:1px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+  #toolbar button.on{background:#3a3d6e;color:#9ff0d2;border-color:#9ff0d2}
+  #status{margin-left:auto;margin-right:2px;height:20px;padding:0 9px;border-radius:10px;background:#14122a;color:#8c86c4;font:700 10px/20px system-ui,sans-serif;letter-spacing:0;white-space:nowrap;overflow:hidden}
+  body:not(.deck-below) #toolbar{position:fixed;top:4px;left:50%;transform:translateX(-50%);border:1px solid #3a3d6e;border-radius:15px;height:28px;opacity:.92}
+  body:not(.deck-below) #toolbar button{height:20px;line-height:18px}
+  body:not(.deck-below) #stage{height:100%}
+  /* ---------- the indigo instrument deck (touch mode).  Targets in CSS px: D-pad 150+, DROP 80, BOOST 72, PAUSE 48 ---------- */
+  #deck{flex:0 0 auto;position:relative;background:var(--deck1);border-top:3px solid var(--deck2);box-shadow:inset 0 2px 0 #4a4e86, inset 0 -3px 0 var(--deck0);z-index:30;
+    display:flex;align-items:center;justify-content:space-between;padding:0 16px calc(8px + env(safe-area-inset-bottom,0px)) 16px;box-sizing:border-box;--dpad:150px}
+  #deck:before{content:"";position:absolute;left:0;right:0;top:3px;height:1px;background:#14122a}
+  #deck:after{content:"";position:absolute;left:50%;top:10px;width:54px;height:54px;transform:translateX(-50%);border-radius:50%;background:var(--deck0);box-shadow:inset 0 2px 4px #0e0c1c, 0 1px 0 var(--deck3)}
+  #dpad{position:relative;width:var(--dpad);height:var(--dpad);border-radius:50%;background:var(--deck0);box-shadow:inset 0 3px 6px #0e0c1c, 0 1px 0 var(--deck3);touch-action:none;flex:0 0 auto}
+  #dpad .well{position:absolute;left:9%;top:9%;width:82%;height:82%;border-radius:50%;background:#1f2142}
+  #dpad .well:before,#dpad .well:after{content:"";position:absolute;background:var(--deck2);box-shadow:inset 0 1px 0 var(--deck3), inset 0 -1px 0 var(--deck0);border-radius:6px}
+  #dpad .well:before{left:33%;top:6%;width:34%;height:88%}
+  #dpad .well:after{top:33%;left:6%;height:34%;width:88%}
+  #dpad.active .well:before,#dpad.active .well:after{background:var(--deck3)}
+  .chev{position:absolute;width:0;height:0;border:10px solid transparent;opacity:.95}
+  .chev.up{left:50%;top:12%;transform:translateX(-50%);border-bottom-color:var(--deck5);border-top-width:0}
+  .chev.down{left:50%;bottom:12%;transform:translateX(-50%);border-top-color:var(--deck5);border-bottom-width:0}
+  .chev.left{top:50%;left:12%;transform:translateY(-50%);border-right-color:var(--deck5);border-left-width:0}
+  .chev.right{top:50%;right:12%;transform:translateY(-50%);border-left-color:var(--deck5);border-right-width:0}
+  #dpadNub{position:absolute;left:50%;top:50%;width:30%;height:30%;border-radius:50%;transform:translate(-50%,-50%);background:var(--deck3);box-shadow:inset 0 2px 0 var(--deck5), inset 0 -3px 0 var(--deck0), 0 2px 3px rgba(0,0,0,.5);pointer-events:none}
+  #btns{position:relative;display:flex;align-items:flex-start;gap:10px;flex:0 0 auto;padding-top:6px}
+  .btn{position:relative;border-radius:50%;border:0;padding:0;cursor:pointer;touch-action:none;-webkit-tap-highlight-color:transparent;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+    box-shadow:0 4px 0 rgba(0,0,0,.45), inset 0 2px 0 rgba(255,255,255,.25), inset 0 -3px 0 rgba(0,0,0,.35);transition:transform .06s}
+  .btn.drop{width:80px;height:80px;background:var(--verm);color:var(--cream);order:2;margin-top:0}
+  .btn.boost{width:72px;height:72px;background:var(--amber);color:var(--ink);order:1;margin-top:34px}
+  .btn.down{transform:translateY(3px) scale(.96);box-shadow:0 1px 0 rgba(0,0,0,.45), inset 0 2px 0 rgba(255,255,255,.15)}
+  .btn .label{font:800 12px/1 system-ui,sans-serif;letter-spacing:1.5px;pointer-events:none}
+  .btn.boost .label{font-size:11px}
+  .btn .icon{display:block;image-rendering:pixelated;image-rendering:crisp-edges;background-repeat:no-repeat;pointer-events:none}
+  .btn.cooling{filter:brightness(.72) saturate(.7)}
+  .btn.cooling .icon{opacity:.8}
+  .btn.boost.boosting{box-shadow:0 0 0 3px #ffd23f, 0 4px 0 rgba(0,0,0,.45), inset 0 2px 0 rgba(255,255,255,.25)}
+  .btn svg{position:absolute;inset:-4px;width:calc(100% + 8px);height:calc(100% + 8px);transform:rotate(-90deg);pointer-events:none;overflow:visible}
+  .btn .track{fill:none;stroke:rgba(10,8,20,.55);stroke-width:4}
+  .btn .ring{fill:none;stroke:var(--mint);stroke-width:4;stroke-linecap:round;transition:stroke .2s}
+  #btnPause{position:absolute;z-index:2;left:50%;top:8px;transform:translateX(-50%);width:48px;height:48px;border-radius:50%;border:1px solid var(--deck3);background:var(--deck2);color:var(--cream);cursor:pointer;box-shadow:0 3px 0 rgba(0,0,0,.45), inset 0 1px 0 var(--deck5)}
+  #btnPause:before,#btnPause:after{content:"";position:absolute;top:14px;width:6px;height:20px;background:var(--cream);border-radius:2px}
+  #btnPause:before{left:14px}#btnPause:after{right:14px}
+  /* wide touch fallback (ART-SPEC): a 44-art-px instrument band under the play area; hit areas stay >= 48 CSS px */
+  body.deck-compact #deck{padding:0 12px calc(4px + env(safe-area-inset-bottom,0px)) 12px;border-top-width:2px}
+  body.deck-compact #deck:after{width:40px;height:40px;top:4px}
+  body.deck-compact .btn.drop{width:48px;height:48px}
+  body.deck-compact .btn.boost{width:48px;height:48px;margin-top:0}
+  body.deck-compact .btn .label{font-size:8px;letter-spacing:1px}
+  body.deck-compact #stage{align-items:flex-end}                     /* the spare height goes above the sky, never between the play area and the band */
+  body.deck-compact #btns{gap:8px;padding-top:0}
+  body.deck-compact #btnPause{width:48px;height:48px;top:2px}
+  body.deck-compact .chev{border-width:7px}
+  body.deck-compact .chev.up{border-bottom-color:var(--cream)}body.deck-compact .chev.down{border-top-color:var(--cream)}body.deck-compact .chev.left{border-right-color:var(--cream)}body.deck-compact .chev.right{border-left-color:var(--cream)}
+  body.deck-compact #dpadNub{background:var(--deck3)}
+  #status{margin-right:6px}
+  /* landscape + touch: the deck becomes two clusters over the prairie at the bottom corners, the road stays clear */
+  body.deck-overlay #deck{position:fixed;left:0;right:0;bottom:0;height:0;padding:0;border:0;background:transparent;box-shadow:none;pointer-events:none;z-index:30}
+  body.deck-overlay #deck:before,body.deck-overlay #deck:after{display:none}
+  body.deck-overlay #dpad{position:fixed;left:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));width:128px;height:128px;pointer-events:auto;opacity:.94}
+  body.deck-overlay #btns{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));pointer-events:auto;opacity:.94}
+  body.deck-overlay .btn.drop{width:76px;height:76px}
+  body.deck-overlay .btn.boost{width:68px;height:68px;margin-top:30px}
+  body.deck-overlay #btnPause{position:fixed;left:auto;right:16px;bottom:calc(16px + 76px + 12px + env(safe-area-inset-bottom,0px));transform:none;width:48px;height:48px;border-radius:50%;pointer-events:auto;opacity:.92;background:rgba(26,29,58,.85)}
+  body.deck-overlay #btnPause:before,body.deck-overlay #btnPause:after{top:14px}
+  body.pad #deck{display:none}
+  body.pad #stage{height:100%}
+  /* pause overlay */
+  #pauseOverlay{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(11,10,22,.62);z-index:60}
+  body.paused #pauseOverlay{display:flex}
+  #pauseOverlay .panel{background:var(--deck1);border:2px solid var(--deck3);border-radius:10px;padding:18px 34px;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+  #pauseOverlay .t1{font:800 22px/1 system-ui,sans-serif;letter-spacing:4px;color:var(--amber)}
+  #pauseOverlay .t2{margin-top:10px;font:700 11px/1 system-ui,sans-serif;letter-spacing:2px;color:var(--deck5)}
+  #fsStatus{position:fixed;top:44px;left:50%;transform:translateX(-50%);background:#1a1d3a;color:#9ff0d2;border:1px solid #3a3d6e;border-radius:12px;padding:6px 14px;font:700 11px/1 system-ui,sans-serif;letter-spacing:1px;opacity:0;transition:opacity .2s;z-index:100;pointer-events:none;white-space:nowrap}
+  #fsStatus.show{opacity:1}
+  #go-fullscreen-chip{z-index:2147483647}
+  #fatal{color:#fff;font:bold 14px monospace;padding:24px;line-height:1.5;white-space:pre-wrap}
+</style>
+<script src="assets/phaser.min.js"></script>
+<script src="assets/gamepad.js"></script>
+<script src="assets/sim.js"></script>
+<script src="assets/audio.js"></script>
+<script src="assets/seq.js"></script>
+</head>
+<body>
+<div id="stage"></div>
+<script>
+'use strict';
+window.__errors = window.__errors || [];
+window.addEventListener('error', function (e){ try { window.__errors.push(String(e.message || e)); } catch (_){} });
+(function (){ var oe = console.error.bind(console); console.error = function (){ try { window.__errors.push('[console] ' + Array.prototype.map.call(arguments, function (a){ return a && a.message ? a.message : String(a); }).join(' ').slice(0, 300)); } catch (_){} oe.apply(null, arguments); }; })();
+(function boot(){
+  if (!window.Phaser){ document.getElementById('stage').innerHTML = '<div id="fatal">Storm Chaser rebuild needs assets/phaser.min.js (copy it from arcade/storm-chaser/assets).</div>'; return; }
+  // the pad is created BEFORE boot so a pad that is already paired chooses the wide layout for the first frame
+  if (window.GamepadKit){
+    window.PAD = GamepadKit.create({ container: document.body,
+      onConnect: function (){ var s = window.game && window.game.scene.getScene('Seq'); if (s && s.scene.isActive()) s.relayout(); },
+      onDisconnect: function (){ var s = window.game && window.game.scene.getScene('Seq'); if (s && s.scene.isActive()) s.relayout(); } });
+  }
+  window.game = new Phaser.Game({
+    type: Phaser.AUTO, parent: 'stage', width: 192, height: 276, backgroundColor: '#1e2240', banner: false,
+    pixelArt: true, roundPixels: true, antialias: false,
+    scale: { mode: Phaser.Scale.NONE, zoom: 1, autoCenter: Phaser.Scale.NO_CENTER },
+    input: { activePointers: 3 },
+    audio: { noAudio: true },
+    render: { roundPixels: true },
+    scene: [window.SCSeq.Seq]
+  });
+})();
+
+// ===================== test hooks (headless harness) =====================
+window.GAME = {
+  snap: function (){
+    var s = window.game && window.game.scene.getScene('Seq');
+    if (!s || !s.scene.isActive()) return { scene: 'none', errors: window.__errors.length };
+    var sim = s.sim, L = s.L;
+    return { scene: 'Seq', live: s.live, paused: s.paused, t: +sim.t.toFixed(3), u: +sim.u.toFixed(3), gap: +sim.gap.toFixed(3), v: sim.v, score: sim.score, lives: sim.lives, over: sim.over,
+      probeCool: +Math.max(0, sim.probeCool).toFixed(2), boostT: +Math.max(0, sim.boostT).toFixed(2), boostCool: +Math.max(0, sim.boostCool).toFixed(2),
+      tornadoes: sim.tornadoes.map(function (t){ return { id: t.id, u: +t.u.toFixed(3), z: +(t.x - sim.xcam).toFixed(2), tier: t.tier, state: t.state }; }),
+      hails: sim.hails.map(function (h){ return { id: h.id, u: +h.u.toFixed(3), z: +(h.x - sim.xcam).toFixed(2), fall: +(h.age / SCSim.HAIL_FALL_S).toFixed(3) }; }),
+      tokens: sim.tokens.map(function (k){ return { id: k.id, kind: k.kind, u: +k.u.toFixed(3), z: +(k.x - sim.xcam).toFixed(2) }; }),
+      probes: sim.probes.map(function (p){ return { id: p.id, u: +p.u.toFixed(3), z: +(p.x - sim.xcam).toFixed(2), state: p.state, locked: p.locked, read: p.read }; }),
+      events: sim.events.length, mode: (window.PAD && window.PAD.mode) || 'touch', layout: { key: L.key, W: L.W, H: L.H, zoom: L.zoom, zoomDev: L.zoomDev, canvasW: L.canvasW, canvasH: L.canvasH, deck: L.deck, deckH: L.deckH || null, horizon: L.horizon, roadH: L.roadH, rhw1: L.rhw1 },
+      errors: window.__errors.length, errMsgs: window.__errors.slice(0, 5), fps: Math.round(window.game.loop.actualFps), debug: s.debugOn, fx: s.fxOn, viewCount: s.view ? s.view.root.list.length + Object.keys(s.view.torn).length + Object.keys(s.view.hail).length + Object.keys(s.view.tok).length + Object.keys(s.view.probe).length : 0 };
+  },
+  replay: function (){ window.game.scene.getScene('Seq').replay(); },
+  seek: function (t){ window.game.scene.getScene('Seq').seek(t); },
+  press: function (b){ window.game.scene.getScene('Seq').press(b); },
+  pause: function (on){ var s = window.game.scene.getScene('Seq'); s.setPaused(on == null ? !s.paused : on); },
+  freeze: function (on){ var s = window.game.scene.getScene('Seq'); s.frozen = on == null ? !s.frozen : !!on; },
+  debug: function (on){ window.game.scene.getScene('Seq').toggleDebug(on); },
+  fx: function (on){ window.game.scene.getScene('Seq').toggleFx(on); },
+  input: function (x, y){ var s = window.game.scene.getScene('Seq'); s.goLive(); s.sim.ix = x; s.sim.iy = y; s.liveInput = { x: x, y: y }; },
+  deckHeld: function (x, y){ var s = window.game.scene.getScene('Seq'); s.goLive(); s.deckHeld = { x: x, y: y }; },
+  layout: function (){ return window.game.scene.getScene('Seq').L; },
+  hud: function (){
+    // HUD element boxes in CSS px (for overlap checks)
+    var s = window.game.scene.getScene('Seq'), L = s.L, h = s.view.hud, r = window.game.canvas.getBoundingClientRect(), z = L.zoom;
+    function box(o){ var x = o.x, y = o.y, w = o.width || (o.w ? o.w : 0), hh = o.height || 0; return { x: r.left + x * z, y: r.top + y * z, w: w * z, h: hh * z }; }
+    var hearts = h.hearts.map(function (i){ return box({ x: i.x - 4, y: i.y - 3.5, width: 8, height: 7 }); });
+    var score = { x: r.left + h.score.c.x * z, y: r.top + h.score.c.y * z, w: h.score.w * z, h: 12 * z };
+    var timer = { x: r.left + h.timer.c.x * z, y: r.top + h.timer.c.y * z, w: h.timer.w * z, h: 12 * z };
+    var radar = { x: r.left + (h.radar.x - 22) * z, y: r.top + (h.radar.y - 22) * z, w: 44 * z, h: 44 * z };
+    var canvas = { x: r.left, y: r.top, w: r.width, h: r.height };
+    var toolbar = document.getElementById('toolbar').getBoundingClientRect();
+    var deck = document.getElementById('deck').getBoundingClientRect();
+    function dom(id){ var e = document.getElementById(id); if (!e) return null; var b = e.getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height }; }
+    return { canvas: canvas, toolbar: { x: toolbar.left, y: toolbar.top, w: toolbar.width, h: toolbar.height }, deck: { x: deck.left, y: deck.top, w: deck.width, h: deck.height },
+      hearts: hearts, score: score, timer: timer, radar: radar, dpad: dom('dpad'), btnA: dom('btnA'), btnB: dom('btnB'), btnPause: dom('btnPause'), viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio } };
+  },
+  audio: function (){ return SCAudio.state(); },
+  verifyReplay: function (layoutKey){
+    // headless: the JS replay must reproduce the Python's event log (rebuild/seq-sim.py, the current file) and the 7.5 snapshot
+    var s = SCSim.runScript(16.0);
+    var rows = [], snaps = {};
+    var s2 = new SCSim.Sim(SCSim.SEED, SCSim.SCRIPT);
+    var next = 0.0;
+    while (s2.t < 16.0 && !s2.over){
+      s2.step(SCSim.STEP);
+      if (s2.t >= next){ rows.push(s2.snapshot()); next += 1.0; }
+      if (Math.abs(s2.t - 7.5) < SCSim.STEP / 2) snaps['7.5'] = s2.snapshot();
+    }
+    var hits = s.events.filter(function (e){ return e.type === 'HIT'; }).map(function (e){ return +e.t.toFixed(3); });
+    return { layout: layoutKey || 'headless', steps: s.steps, finalT: +s.t.toFixed(3), finalScore: s.score, finalLives: s.lives, over: s.over, events: s.events.length, hitTimes: hits,
+      firstEvents: s.events.slice(0, 6), snapshot75: snaps['7.5'], perSecond: rows.length, rng: SCSim.rngFirst(5) };
+  }
+};
+</script>
+</body>
+</html>
