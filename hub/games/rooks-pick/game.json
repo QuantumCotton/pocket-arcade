@@ -1,0 +1,9 @@
+{
+  "slug": "rooks-pick",
+  "title": "RING RING! — The Answering Service",
+  "maker": "Rook Marlowe",
+  "category": "custom",
+  "description": "Dash around the office picking up every ringing phone before it hits voicemail, bank your speed dials, and make it to quitting time!",
+  "orientation": "portrait",
+  "icon": "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='12' fill='%230d1a1f'/><rect x='2' y='2' width='60' height='60' rx='10' fill='none' stroke='%232a9d8f' stroke-width='2'/><path d='M12 17Q4 27 12 37' fill='none' stroke='%23ffd166' stroke-width='3.5' stroke-linecap='round'/><path d='M52 17Q60 27 52 37' fill='none' stroke='%23ffd166' stroke-width='3.5' stroke-linecap='round'/><rect x='19' y='15' width='26' height='7' rx='3.5' fill='%23e2412e'/><rect x='16' y='13' width='9' height='12' rx='2.5' fill='%23e2412e'/><rect x='39' y='13' width='9' height='12' rx='2.5' fill='%23e2412e'/><rect x='17' y='22' width='30' height='27' rx='5' fill='%23e2412e'/><rect x='17' y='42' width='30' height='7' rx='3.5' fill='%238f2318'/><rect x='20' y='49' width='7' height='4' fill='%231a1410'/><rect x='37' y='49' width='7' height='4' fill='%231a1410'/><circle cx='32' cy='33' r='7.5' fill='%23f3e9d2'/><circle cx='32' cy='33' r='2.2' fill='%23f4a261'/><g fill='%231a1410'><circle cx='32' cy='27.8' r='1'/><circle cx='27.5' cy='30.4' r='1'/><circle cx='27.5' cy='35.6' r='1'/><circle cx='32' cy='38.2' r='1'/><circle cx='36.5' cy='35.6' r='1'/><circle cx='36.5' cy='30.4' r='1'/></g></svg>"
+}

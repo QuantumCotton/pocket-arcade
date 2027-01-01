@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0a0a1e">
+<title>GLITCH PICK</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+body{height:100vh;height:100dvh;display:flex;flex-direction:column;font-family:"Courier New",monospace;color:#e8e8f0;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:none;overscroll-behavior:none}
+#stage{flex:1;position:relative;min-height:0;background:#0a0a1e}
+#game{position:absolute;inset:0;width:100%;height:100%;display:block}
+#scan{position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(0,0,0,.22) 0 1px,transparent 1px 3px)}
+#vig{position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,transparent 55%,rgba(0,0,0,.5) 100%)}
+#controls{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;padding:10px 16px calc(10px + env(safe-area-inset-bottom));background:#0b0b14;border-top:2px solid #1c1c2e;touch-action:none}
+.pad{position:relative;width:156px;height:156px}
+.pad .c{position:absolute;width:52px;height:52px;background:#1b1b2c;border:2px solid #2c2c44;display:flex;align-items:center;justify-content:center;touch-action:none}
+.pad .c svg{width:18px;height:18px;fill:#8a8ab2}
+.pad .c.on{background:#2b2b46;border-color:#50507a}.pad .c.on svg{fill:#fff}
+#up{left:52px;top:0}#down{left:52px;top:104px}#left{left:0;top:52px}#right{left:104px;top:52px}
+#mid{position:absolute;left:58px;top:58px;width:40px;height:40px;border-radius:50%;background:#151524;pointer-events:none}
+.btns{position:relative;width:190px;height:156px}
+.btn{position:absolute;width:76px;height:76px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:bold;font-size:28px;color:#fff;border:3px solid rgba(0,0,0,.35);box-shadow:0 4px 0 rgba(0,0,0,.5);touch-action:none}
+.btn.on{transform:translateY(3px);box-shadow:0 1px 0 rgba(0,0,0,.5);filter:brightness(1.25)}
+#bA{right:6px;top:2px;background:#e8334a}#bB{left:6px;top:62px;background:#2f7bff}
+.lbl{position:absolute;font-size:11px;font-weight:bold;letter-spacing:1px;color:#8a8ab2;text-align:center;width:76px;pointer-events:none}
+#lA{right:6px;top:80px}#lB{left:6px;top:140px}
+@media (max-width:370px){.btns{width:160px}.btn{width:64px;height:64px;font-size:24px}#bB{top:56px}.lbl{width:64px}#lA{top:68px}#lB{top:124px}}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="game"></canvas><div id="scan"></div><div id="vig"></div></div>
+<div id="controls">
+  <div class="pad">
+    <div class="c" id="up"><svg viewBox="0 0 10 10"><path d="M5 2 8.5 7.5H1.5Z"/></svg></div>
+    <div class="c" id="down"><svg viewBox="0 0 10 10"><path d="M5 8 1.5 2.5h7Z"/></svg></div>
+    <div class="c" id="left"><svg viewBox="0 0 10 10"><path d="M2 5 7.5 1.5v7Z"/></svg></div>
+    <div class="c" id="right"><svg viewBox="0 0 10 10"><path d="M8 5 2.5 8.5v-7Z"/></svg></div>
+    <div id="mid"></div>
+  </div>
+  <div class="btns">
+    <div class="btn" id="bA">A</div><div class="lbl" id="lA">PICK</div>
+    <div class="btn" id="bB">B</div><div class="lbl" id="lB">X-RAY</div>
+  </div>
+</div>
+<script>
+(() => {
+'use strict';
+const canvas = document.getElementById('game'), ctx = canvas.getContext('2d');
+const buf = document.createElement('canvas'), g = buf.getContext('2d');
+const meas = document.createElement('canvas').getContext('2d');
+const RED = '#ff2a4a', CYAN = '#2ad8ff';
+let W = 360, H = 560, DPR = 1;
+
+// ---------- utils ----------
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const easeOutBack = p => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2); };
+function hex2rgb(h) { return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]; }
+function rgb2hex(r, gg, b) { return '#' + [r, gg, b].map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join(''); }
+const invertHex = h => { const [r, gg, b] = hex2rgb(h); return rgb2hex(255 - r, 255 - gg, 255 - b); };
+function rgb2hsl(r, gg, b) { r /= 255; gg /= 255; b /= 255; const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b); let h = 0, s = 0; const l = (mx + mn) / 2; if (mx !== mn) { const d = mx - mn; s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn); if (mx === r) h = (gg - b) / d + (gg < b ? 6 : 0); else if (mx === gg) h = (b - r) / d + 2; else h = (r - gg) / d + 4; h /= 6; } return [h, s, l]; }
+function hsl2rgb(h, s, l) { if (s === 0) { const v = l * 255; return [v, v, v]; } const q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q; const f = t => { t = (t + 1) % 1; if (t < 1 / 6) return p + (q - p) * 6 * t; if (t < 1 / 2) return q; if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6; return p; }; return [f(h + 1 / 3) * 255, f(h) * 255, f(h - 1 / 3) * 255]; }
+function hueShift(h, deg) { const [r, gg, b] = hex2rgb(h); const [hh, s, l] = rgb2hsl(r, gg, b); return rgb2hex(...hsl2rgb((hh + deg / 360) % 1, s, l)); }
+function roundRect(c, x, y, w, h, r) { r = Math.min(r, w / 2, h / 2); c.beginPath(); c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r); c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h); c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r); c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y); c.closePath(); }
+
+// ---------- pixel art ----------
+const PAL = { W: '#f4f4f8', K: '#141420', R: '#ff3b5c', G: '#3dff7a', B: '#3b7bff', Y: '#ffe24a', P: '#c86bff', O: '#ff9a2e', C: '#3de8ff' };
+const SPRITES = [
+  { sym: true, rows: ['..GGGG..', '.GGGGGG.', 'GGWGGWGG', 'GGKGGKGG', 'GGGGGGGG', 'GG.KK.GG', '.GGKKGG.', '..GGGG..'] },
+  { sym: true, rows: ['.RR..RR.', 'RRRRRRRR', 'RRRRRRRR', 'RRRRRRRR', '.RRRRRR.', '..RRRR..', '...RR...', '........'] },
+  { sym: true, rows: ['...YY...', '...YY...', '.YYYYYY.', 'YYYWWYYY', '.YYYYYY.', '..YYYY..', '.YY..YY.', 'YY....YY'] },
+  { sym: true, rows: ['..CCCC..', '.CCCCCC.', 'CWKCCKWC', 'CCCCCCCC', 'CCCCCCCC', 'CCCCCCCC', '.C.CC.C.', '........'] },
+  { sym: true, noRot: true, rows: ['...CC...', '..CWWC..', '.CCBBCC.', 'CCBBBBCC', '.CBBBBC.', '..CBBC..', '...CC...', '........'] },
+  { sym: true, rows: ['..RRRR..', '.RRWWRR.', 'RRRWWRRR', 'RWWRRWWR', '.RRRRRR.', '..WWWW..', '..WWWW..', '..WWWW..'] },
+  { sym: false, rows: ['PP.....P', 'PPP...PP', 'PPPPPPPP', 'PWKPPKPP', 'PPPPPPPP', 'PPPKKPPP', '.PPPPPP.', '..P..P..'] },
+  { sym: true, rows: ['...CC...', '..CCCC..', '.CWWWWC.', 'CYCCCCYC', 'CCCCCCCC', '.C.CC.C.', '........', '........'] },
+  { sym: true, rows: ['..WWWW..', '.WWWWWW.', 'WWKWWKWW', 'WWKWWKWW', 'WWWWWWWW', '.WKKKKW.', '.WWWWWW.', '..WWWW..'] },
+  { sym: false, rows: ['..OOOO..', '.OOOOOO.', 'OKOOOOO.', 'OOOOOOBB', 'OOOOOOBB', '.OOOOOO.', '..OOOO..', '........'] },
+  { sym: true, rows: ['..P..P..', '.PPPPPP.', '.PPWWPP.', '..PWWP..', '.PPPPPP.', '..P..P..', '...GG...', '...GG...'] },
+  { sym: false, rows: ['Y.......', 'YY......', 'YYY.....', 'YYYY....', 'YYYYY...', 'YYYYYY..', 'YYY.....', '.Y.Y....'] },
+  { sym: false, rows: ['...G....', '..GGGG..', '.GGGGGG.', 'GGKGGKGG', 'GGGGGGGG', 'G.GGGG.G', 'G.G..G.G', '...GG...'] },
+];
+const BRIGHT = ['#ff4bff', '#3dff7a', '#3de8ff', '#ffe24a', '#ffffff', '#ff3b5c'];
+const CONF = ['#ff3b5c', '#3dff7a', '#3de8ff', '#ffe24a', '#c86bff', '#ffffff'];
+const gridFrom = rows => rows.map(r => [...r].map(ch => PAL[ch] || null));
+const cloneGrid = gr => gr.map(r => r.slice());
+const mapGrid = (gr, f) => gr.map(r => r.map(c => c && f(c)));
+const tInvert = gr => mapGrid(gr, invertHex);
+const tHue = (gr, deg) => mapGrid(gr, c => hueShift(c, deg));
+const tFlip = gr => gr.map(r => r.slice().reverse());
+function tRot(gr) { const n = gr.length, o = gr.map(r => r.map(() => null)); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) o[x][n - 1 - y] = gr[y][x]; return o; }
+function tPixel(gr, count) {
+  const o = cloneGrid(gr), n = o.length, op = [];
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (o[y][x]) op.push([x, y]);
+  if (!op.length) return o;
+  const [px, py] = pick(op); const orig = hex2rgb(o[py][px]);
+  let col = BRIGHT[0], bd = -1;
+  for (const c of BRIGHT) { const rgb = hex2rgb(c); const d = Math.abs(rgb[0] - orig[0]) + Math.abs(rgb[1] - orig[1]) + Math.abs(rgb[2] - orig[2]); if (d > bd) { bd = d; col = c; } }
+  o[py][px] = col;
+  if (count > 1) { const nb = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => [px + dx, py + dy]).filter(([x, y]) => x >= 0 && y >= 0 && x < n && y < n && !o[y][x]); if (nb.length) { const [nx, ny] = pick(nb); o[ny][nx] = col; } }
+  return o;
+}
+function spriteCanvas(gr, px) {
+  const s = Math.max(8, Math.round(px)); const c = document.createElement('canvas'); c.width = c.height = s;
+  const cc = c.getContext('2d'); const n = gr.length, step = s / n;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const col = gr[y][x]; if (!col) continue; cc.fillStyle = col; const x0 = Math.round(x * step), y0 = Math.round(y * step); cc.fillRect(x0, y0, Math.round((x + 1) * step) - x0, Math.round((y + 1) * step) - y0); }
+  return c;
+}
+function tint(src, color) { const c = document.createElement('canvas'); c.width = src.width; c.height = src.height; const cc = c.getContext('2d'); cc.drawImage(src, 0, 0); cc.globalCompositeOperation = 'source-in'; cc.fillStyle = color; cc.fillRect(0, 0, c.width, c.height); return c; }
+function sprite(img, r, c, x, y, s, a) {
+  a = a === undefined ? 1 : a;
+  g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.5 * a;
+  g.drawImage(r, x - 1.5, y, s, s); g.drawImage(c, x + 1.5, y, s, s);
+  g.globalCompositeOperation = 'source-over'; g.globalAlpha = a; g.drawImage(img, x, y, s, s); g.globalAlpha = 1;
+}
+const HEART = gridFrom(SPRITES[1].rows);
+let heartImg = null;
+
+// ---------- text ----------
+const tcache = new Map();
+function textImg(str, size, color, tintCol) {
+  const pf = size >= 60 ? 4 : size >= 36 ? 3 : size >= 20 ? 2 : 1;
+  const key = str + '|' + size + '|' + color + '|' + pf + '|' + (tintCol || '');
+  let e = tcache.get(key); if (e) return e;
+  const fs = Math.max(5, Math.round(size / pf));
+  meas.font = 'bold ' + fs + 'px "Courier New", monospace';
+  const tw = Math.ceil(meas.measureText(str).width) + 2;
+  const c = document.createElement('canvas'); c.width = tw; c.height = fs + 4;
+  const cc = c.getContext('2d'); cc.font = meas.font; cc.textBaseline = 'top'; cc.fillStyle = color; cc.fillText(str, 1, 2);
+  const img = tintCol ? tint(c, tintCol) : c;
+  e = { img, w: tw * pf, h: c.height * pf };
+  tcache.set(key, e); return e;
+}
+function text(str, x, y, size, color, align = 'center') {
+  const e = textImg(str, size, color, null);
+  const dx = align === 'center' ? x - e.w / 2 : align === 'right' ? x - e.w : x;
+  g.drawImage(e.img, Math.round(dx), Math.round(y - e.h / 2), e.w, e.h);
+  return e.w;
+}
+function textFit(str, x, y, maxSize, color, maxW) { let s = maxSize; while (s > 8 && textImg(str, s, color, null).w > maxW) s--; return text(str, x, y, s, color); }
+function gtext(str, x, y, size, color, align, jit) {
+  const off = Math.max(1.5, size * 0.045);
+  const jx = jit ? rnd(-jit, jit) : 0, jy = jit ? rnd(-jit, jit) : 0;
+  const base = g.globalAlpha;
+  const r = textImg(str, size, color, RED), c = textImg(str, size, color, CYAN), m = textImg(str, size, color, null);
+  const dx = align === 'center' ? x - m.w / 2 : align === 'right' ? x - m.w : x;
+  g.globalAlpha = base * 0.75;
+  g.drawImage(r.img, Math.round(dx - off + jx), Math.round(y - m.h / 2 + jy), r.w, r.h);
+  g.drawImage(c.img, Math.round(dx + off + jx), Math.round(y - m.h / 2 + jy), c.w, c.h);
+  g.globalAlpha = base;
+  g.drawImage(m.img, Math.round(dx + jx), Math.round(y - m.h / 2 + jy), m.w, m.h);
+}
+function brackets(x, y, s, col) {
+  const L = s * 0.25; g.strokeStyle = col; g.lineWidth = 3; g.beginPath();
+  g.moveTo(x, y + L); g.lineTo(x, y); g.lineTo(x + L, y);
+  g.moveTo(x + s - L, y); g.lineTo(x + s, y); g.lineTo(x + s, y + L);
+  g.moveTo(x + s, y + s - L); g.lineTo(x + s, y + s); g.lineTo(x + s - L, y + s);
+  g.moveTo(x + L, y + s); g.lineTo(x, y + s); g.lineTo(x, y + s - L);
+  g.stroke();
+}
+
+// ---------- audio ----------
+let AC = null;
+function audio() { try { if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === 'suspended') AC.resume(); } catch (e) {} }
+function beep(f, dur, type, vol, slide) {
+  if (!AC) return; const t = AC.currentTime, o = AC.createOscillator(), gn = AC.createGain();
+  o.type = type || 'square'; o.frequency.setValueAtTime(f, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(20, f + slide), t + dur);
+  gn.gain.setValueAtTime(vol || 0.08, t); gn.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(gn); gn.connect(AC.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+const seq = (notes, step, dur, type, vol) => notes.forEach((f, i) => setTimeout(() => beep(f, dur, type, vol), i * step));
+function sfx(n) {
+  if (!AC) return;
+  switch (n) {
+    case 'move': beep(600, 0.03, 'square', 0.025); break;
+    case 'ok': seq([660, 990, 1320], 60, 0.08, 'square', 0.07); break;
+    case 'wrong': beep(200, 0.3, 'sawtooth', 0.09, -150); break;
+    case 'timeout': beep(260, 0.25, 'square', 0.08, -180); break;
+    case 'level': seq([523, 659, 784, 1047], 80, 0.1, 'square', 0.07); break;
+    case 'xray': beep(300, 0.35, 'sine', 0.09, 1200); break;
+    case 'win': seq([523, 659, 784, 1047, 784, 1047, 1319], 110, 0.14, 'square', 0.08); break;
+    case 'lose': seq([400, 300, 220, 150, 90], 130, 0.16, 'sawtooth', 0.08); break;
+    case 'start': seq([440, 880], 70, 0.1, 'square', 0.07); break;
+  }
+}
+
+// ---------- game data ----------
+const GRID = [3, 3, 4, 4, 4, 5, 5, 5, 6, 6];
+const TIME = [6, 5.5, 6.5, 6, 5.5, 7, 6.5, 6, 7, 6.5];
+const TYPES = [
+  ['invert', 'recolor', 'rotate'],
+  ['invert', 'recolor', 'rotate', 'scale'],
+  ['recolor', 'rotate', 'scale', 'mirror'],
+  ['recolor', 'scale', 'mirror', 'pixel2'],
+  ['recolor', 'scale', 'mirror', 'pixel2'],
+  ['scale', 'mirror', 'pixel2', 'pixel1'],
+  ['mirror', 'pixel2', 'pixel1', 'scale90'],
+  ['mirror', 'pixel1', 'scale90'],
+  ['pixel1', 'mirror', 'scale90'],
+  ['pixel1', 'scale90', 'mirror'],
+];
+const BGS = ['#0a0a1e', '#140a24', '#04181c', '#1a0818', '#0a160a', '#1a1006', '#10081c', '#08141a', '#1c0a0a', '#050505'];
+const ROUNDS = 3, MAX_LEVEL = 10;
+
+// ---------- state ----------
+let phase = 'title', level = 1, lives = 3, score = 0, best = 0, solvedInLevel = 0, picks = 0, xray = 3, newBest = false;
+let size = 3, cells = [], cursor = { x: 1, y: 1 }, glitchIndex = 0, glitchType = '';
+let roundT = 0, popDur = 0, popStart = 0, titleProtect = null;
+let timer = 6, timerMax = 6, introT = 0, introTotal = 0, introNew = true, firstRound = true;
+let revealT = 0, revealMsg = '', usedXray = false, xrayT = 0, cursorPulse = 0;
+let shakeT = 0, glitchT = 0, burstClock = 2, flashT = 0, time = 0;
+let particles = [], floaters = [];
+const gridRect = { x: 0, y: 0, w: 0, cell: 0 };
+let demoKey = '', demoA, demoB, demoAr, demoAc, demoBr, demoBc, protect = null, endBurst = 0.5;
+try { best = parseInt(localStorage.getItem('glitchpick.best')) || 0; } catch (e) {}
+
+// ---------- layout ----------
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  const r = canvas.getBoundingClientRect(); W = Math.max(200, Math.round(r.width)); H = Math.max(200, Math.round(r.height));
+  canvas.width = buf.width = Math.round(W * DPR); canvas.height = buf.height = Math.round(H * DPR);
+  for (const c of [ctx, g]) { c.setTransform(DPR, 0, 0, DPR, 0, 0); c.imageSmoothingEnabled = false; }
+  layout();
+}
+function layout() {
+  const top = 96, bottom = H - 12, side = 10;
+  const gw = Math.max(100, Math.min(W - side * 2, bottom - top));
+  gridRect.w = gw; gridRect.cell = gw / size; gridRect.x = (W - gw) / 2; gridRect.y = top + Math.max(0, (bottom - top - gw) / 2);
+  heartImg = spriteCanvas(HEART, 22 * DPR);
+  demoKey = '';
+  if (cells.length) buildCanvases();
+}
+function buildCanvases() {
+  for (const c of cells) { const px = gridRect.cell * 0.7 * c.sc * DPR; c.img = spriteCanvas(c.grid, px); c.red = tint(c.img, RED); c.cyan = tint(c.img, CYAN); }
+}
+function cellCenter(i) { const cell = gridRect.cell; return [gridRect.x + (i % size + 0.5) * cell, gridRect.y + (Math.floor(i / size) + 0.5) * cell]; }
+
+// ---------- flow ----------
+function applyGlitch(t, base) {
+  let gr = cloneGrid(base), sc = 1;
+  switch (t) {
+    case 'invert': gr = tInvert(base); break;
+    case 'recolor': gr = tHue(base, 120 + Math.random() * 120); break;
+    case 'rotate': gr = tRot(base); break;
+    case 'mirror': gr = tFlip(base); break;
+    case 'scale': sc = 0.7; break;
+    case 'scale90': sc = 0.86; break;
+    case 'pixel1': gr = tPixel(base, 1); break;
+    case 'pixel2': gr = tPixel(base, 2); break;
+  }
+  return { grid: gr, scale: sc };
+}
+function newRound(newLevel) {
+  size = GRID[level - 1]; timerMax = TIME[level - 1]; timer = timerMax; usedXray = false; xrayT = 0;
+  const tpl = pick(SPRITES);
+  let types = TYPES[level - 1].filter(t => (t !== 'mirror' || !tpl.sym) && !(t === 'rotate' && tpl.noRot));
+  if (!types.length) types = ['pixel2'];
+  glitchType = pick(types);
+  glitchIndex = Math.floor(Math.random() * size * size);
+  const base = gridFrom(tpl.rows);
+  cells = [];
+  for (let i = 0; i < size * size; i++) {
+    let gr = base, sc = 1;
+    if (i === glitchIndex) { const r = applyGlitch(glitchType, base); gr = r.grid; sc = r.scale; }
+    cells.push({ i, grid: gr, sc, isGlitch: i === glitchIndex, wrongT: 0, img: null, red: null, cyan: null });
+  }
+  layout(); buildCanvases();
+  cursor.x = Math.floor(size / 2); cursor.y = Math.floor(size / 2);
+  // Sprites ripple in from the cursor tile; a new level shows its banner over an EMPTY board first,
+  // fades the banner out completely, and only then lets the sprites land (no text over the grid).
+  popDur = 0.25 + 0.06 * (2 * Math.floor(size / 2));
+  introNew = newLevel; introTotal = newLevel ? Math.max(firstRound ? 2.0 : 1.3, popDur + 1.35) : Math.max(0.4, popDur); introT = introTotal; firstRound = false;
+  popStart = newLevel ? introTotal - popDur - 0.2 : 0; roundT = 0;
+  phase = 'intro';
+  burstClock = 3 + Math.random() * 4;
+}
+function startGame() {
+  level = 1; lives = 3; score = 0; solvedInLevel = 0; picks = 0; xray = 3; newBest = false;
+  particles = []; floaters = []; shakeT = 0; flashT = 0;
+  sfx('start'); newRound(true);
+}
+function addFloater(x, y, str, col, size) { floaters.push({ x, y, text: str, life: 1, col, size: size || 16 }); }
+function burst(i, n) {
+  const [cx, cy] = cellCenter(i); const cols = [...new Set(cells[i].grid.flat().filter(Boolean))];
+  for (let k = 0; k < n; k++) { const a = rnd(0, Math.PI * 2), sp = rnd(80, 380); particles.push({ x: cx, y: cy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 120, life: rnd(0.5, 1), max: 1, col: pick(cols), s: rnd(3, 7) }); }
+}
+function correct(c) {
+  const bonus = Math.round(timer * 40);
+  const pts = 100 + level * 20 + (usedXray ? 0 : bonus);
+  score += pts;
+  const [cx, cy] = cellCenter(c.i);
+  addFloater(cx, cy - gridRect.cell * 0.4, '+' + pts, '#ffe24a', 18);
+  burst(c.i, 26); glitchT = Math.max(glitchT, 0.16); sfx('ok'); picks++;
+  if (picks % 5 === 0 && xray < 3) { xray++; addFloater(W / 2, 100, 'X-RAY +1', '#ff4bff', 14); sfx('xray'); }
+  solvedInLevel++;
+  if (solvedInLevel >= ROUNDS) {
+    if (level >= MAX_LEVEL) return endGame(true);
+    level++; solvedInLevel = 0; sfx('level'); newRound(true);
+  } else newRound(false);
+}
+function fail(timeout, c) {
+  lives--; shakeT = 0.35; glitchT = 0.3; flashT = 0.18; sfx(timeout ? 'timeout' : 'wrong');
+  if (c) c.wrongT = 0.8;
+  revealMsg = timeout ? 'TIME UP!' : 'NOPE!'; revealT = 1.1; phase = 'reveal';
+}
+function endGame(won) {
+  phase = won ? 'win' : 'lose'; endBurst = 0.6; sfx(won ? 'win' : 'lose');
+  if (score > best) { best = score; newBest = true; try { localStorage.setItem('glitchpick.best', String(best)); } catch (e) {} }
+}
+function pickCell() { const c = cells[cursor.y * size + cursor.x]; if (c.isGlitch) correct(c); else fail(false, c); }
+
+// ---------- input ----------
+const queue = [], held = {}, holdT = {}, repT = {};
+function press(k) { queue.push(k); held[k] = true; holdT[k] = 0; repT[k] = 0; }
+function release(k) { held[k] = false; }
+const KEYMAP = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', z: 'a', Z: 'a', x: 'b', X: 'b', Enter: 'a', ' ': 'a', Shift: 'b' };
+window.addEventListener('keydown', e => { const k = KEYMAP[e.key]; if (!k) return; e.preventDefault(); audio(); if (!e.repeat && !held[k]) press(k); });
+window.addEventListener('keyup', e => { const k = KEYMAP[e.key]; if (k) release(k); });
+for (const [id, k] of [['up', 'up'], ['down', 'down'], ['left', 'left'], ['right', 'right'], ['bA', 'a'], ['bB', 'b']]) {
+  const el = document.getElementById(id);
+  const down = e => { e.preventDefault(); el.classList.add('on'); audio(); if (!held[k]) press(k); try { el.setPointerCapture(e.pointerId); } catch (_) {} };
+  const up = e => { if (e.cancelable) e.preventDefault(); el.classList.remove('on'); release(k); };
+  el.addEventListener('pointerdown', down); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('lostpointercapture', up);
+  el.addEventListener('contextmenu', e => e.preventDefault());
+}
+// A tap on the screen starts/restarts — except in the first moments after load, so the title is never skipped by a stray focus tap.
+canvas.addEventListener('pointerdown', e => { e.preventDefault(); audio(); if (time < 0.8) return; if (phase === 'title' || phase === 'win' || phase === 'lose') queue.push('a'); });
+document.addEventListener('contextmenu', e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+document.addEventListener('gesturestart', e => e.preventDefault());
+
+function handle(k) {
+  if (k === 'a') {
+    if (phase === 'title' || phase === 'win' || phase === 'lose') return startGame();
+    if (phase === 'guess') pickCell();
+    return;
+  }
+  if (k === 'b') { if (phase === 'guess' && xray > 0 && xrayT <= 0) { xray--; usedXray = true; xrayT = 0.8; sfx('xray'); } return; }
+  if (phase === 'guess' || phase === 'intro') {
+    if (k === 'left') cursor.x = (cursor.x + size - 1) % size;
+    else if (k === 'right') cursor.x = (cursor.x + 1) % size;
+    else if (k === 'up') cursor.y = (cursor.y + size - 1) % size;
+    else cursor.y = (cursor.y + 1) % size;
+    cursorPulse = 0.15; sfx('move');
+  }
+}
+
+// ---------- update ----------
+function update(dt) {
+  time += dt; roundT += dt;
+  while (queue.length) handle(queue.shift());
+  for (const k of ['up', 'down', 'left', 'right']) if (held[k]) { holdT[k] += dt; if (holdT[k] > 0.28) { repT[k] += dt; if (repT[k] > 0.12) { repT[k] = 0; handle(k); } } }
+  if (shakeT > 0) shakeT -= dt;
+  if (flashT > 0) flashT -= dt;
+  if (cursorPulse > 0) cursorPulse -= dt;
+  burstClock -= dt;
+  if (burstClock <= 0) { glitchT = Math.max(glitchT, phase === 'title' ? 0.12 : 0.08); burstClock = phase === 'title' ? rnd(2.2, 4) : rnd(3, 7); }
+  if (glitchT > 0) glitchT -= dt;
+  for (const c of cells) if (c.wrongT > 0) c.wrongT -= dt;
+  particles = particles.filter(p => (p.life -= dt) > 0);
+  for (const p of particles) { p.vy += 700 * dt; p.x += p.vx * dt; p.y += p.vy * dt; }
+  floaters = floaters.filter(f => (f.life -= dt) > 0);
+  if (phase === 'intro') { introT -= dt; if (introT <= 0) phase = 'guess'; }
+  else if (phase === 'guess') { timer -= dt; if (xrayT > 0) xrayT -= dt; if (timer <= 0) { timer = 0; fail(true, null); } }
+  else if (phase === 'reveal') { revealT -= dt; if (revealT <= 0) { if (lives <= 0) endGame(false); else newRound(false); } }
+  else if (phase === 'win' || phase === 'lose') {
+    endBurst -= dt; if (endBurst <= 0) { glitchT = Math.max(glitchT, 0.16); endBurst = rnd(1.1, 2.2); }
+    if (phase === 'win' && particles.length < 160) for (let i = 0; i < 3; i++) particles.push({ x: rnd(0, W), y: -10, vx: rnd(-30, 30), vy: rnd(60, 180), life: rnd(1.5, 2.5), max: 2.5, col: pick(CONF), s: rnd(3, 7) });
+  }
+}
+
+// ---------- render ----------
+function drawBackdrop() {
+  g.strokeStyle = 'rgba(255,255,255,0.045)'; g.lineWidth = 1; const step = 28, oy = (time * 6) % step;
+  g.beginPath();
+  for (let y = -step + oy; y < H; y += step) { g.moveTo(0, y); g.lineTo(W, y); }
+  for (let x = 0; x < W; x += step) { g.moveTo(x, 0); g.lineTo(x, H); }
+  g.stroke();
+  const n = glitchT > 0 ? 140 : 40;
+  for (let i = 0; i < n; i++) { g.globalAlpha = Math.random() * 0.45; g.fillStyle = '#ffffff'; g.fillRect(Math.random() * W, Math.random() * H, 2, 2); }
+  g.globalAlpha = 1;
+  if (glitchT > 0) for (let i = 0; i < 2; i++) { g.fillStyle = i ? 'rgba(255,42,74,0.5)' : 'rgba(42,216,255,0.5)'; g.fillRect(0, Math.random() * H, W, 2); }
+}
+function drawHUD() {
+  const hs = 22;
+  for (let i = 0; i < 3; i++) { g.globalAlpha = i < lives ? 1 : 0.15; g.drawImage(heartImg, 14 + i * (hs + 6), 12, hs, hs); }
+  g.globalAlpha = 1;
+  text('LV ' + level, W / 2, 23, 18, '#f4f4f8');
+  for (let i = 0; i < ROUNDS; i++) { const x = W / 2 - 18 + i * 18; g.beginPath(); g.arc(x, 42, 5, 0, Math.PI * 2); if (i < solvedInLevel) { g.fillStyle = '#3dff7a'; g.fill(); } else { g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 1.5; g.stroke(); } }
+  text(String(score), W - 14, 23, 18, '#3de8ff', 'right');
+  text('BEST ' + Math.max(best, score), W - 14, 44, 11, 'rgba(255,255,255,0.45)', 'right');
+  for (let i = 0; i < 3; i++) { const x = 21 + i * 20, y = 46; g.save(); g.translate(x, y); g.rotate(Math.PI / 4); if (i < xray) { g.fillStyle = '#c86bff'; g.fillRect(-5, -5, 10, 10); } else { g.strokeStyle = 'rgba(255,255,255,0.3)'; g.lineWidth = 1.5; g.strokeRect(-5, -5, 10, 10); } g.restore(); }
+  text('X-RAY', 84, 46, 10, 'rgba(200,107,255,0.85)', 'left');
+  const ratio = timerMax ? timer / timerMax : 0, bx = 14, by = 64, bw = W - 28, bh = 10;
+  g.fillStyle = 'rgba(255,255,255,0.1)'; roundRect(g, bx, by, bw, bh, 3); g.fill();
+  if (ratio > 0) {
+    const col = ratio > 0.5 ? '#3dff7a' : ratio > 0.25 ? '#ffe24a' : (Math.floor(time * 8) % 2 ? '#ff3b5c' : '#7a1020');
+    g.fillStyle = col; roundRect(g, bx, by, Math.max(4, bw * ratio), bh, 3); g.fill();
+  }
+}
+function outlineCell(i, col) { const cell = gridRect.cell; const x = gridRect.x + (i % size) * cell, y = gridRect.y + Math.floor(i / size) * cell; g.strokeStyle = col; g.lineWidth = 3; g.strokeRect(x + 3, y + 3, cell - 6, cell - 6); }
+function popP(i) { const dx = (i % size) - Math.floor(size / 2), dy = Math.floor(i / size) - Math.floor(size / 2); return clamp((roundT - popStart - (Math.abs(dx) + Math.abs(dy)) * 0.06) / 0.25, 0, 1); }
+function drawBoard() {
+  const cell = gridRect.cell, pad = cell * 0.07, ci = cursor.y * size + cursor.x;
+  for (const c of cells) {
+    const x = gridRect.x + (c.i % size) * cell, y = gridRect.y + Math.floor(c.i / size) * cell;
+    // Cards fade in first; a sprite is only drawn once its ease-out-back scale has reached 1.0,
+    // so no sprite is ever seen half-size (which would read as a second, "scrambled" glitch).
+    const p = popP(c.i), s = p > 0 ? easeOutBack(p) : 0, ta = clamp(p / 0.35, 0, 1), sa = p >= 0.35 ? 1 : 0;
+    const cw = cell - pad * 2;
+    g.fillStyle = '#ffffff'; g.globalAlpha = (c.i === ci ? 0.09 : 0.04) * ta; roundRect(g, x + pad, y + pad, cw, cw, cell * 0.08); g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.10)'; g.lineWidth = 1; roundRect(g, x + pad + 0.5, y + pad + 0.5, cw - 1, cw - 1, cell * 0.08); g.stroke(); g.globalAlpha = 1;
+    const sz = cell * 0.7 * c.sc * Math.max(0, s);
+    if (sz > 1 && sa > 0) sprite(c.img, c.red, c.cyan, x + cell / 2 - sz / 2, y + cell / 2 - sz / 2, sz, sa);
+    if (c.wrongT > 0) { const a = clamp(c.wrongT / 0.8, 0, 1); g.strokeStyle = `rgba(255,59,92,${a})`; g.lineWidth = 4; const m = cell * 0.25; g.beginPath(); g.moveTo(x + m, y + m); g.lineTo(x + cell - m, y + cell - m); g.moveTo(x + cell - m, y + m); g.lineTo(x + m, y + cell - m); g.stroke(); }
+    if (xrayT > 0 && c.isGlitch && phase === 'guess') outlineCell(c.i, `rgba(255,75,255,${0.5 + 0.5 * Math.sin(time * 25)})`);
+  }
+  if (phase === 'intro' || phase === 'guess') {
+    // The cursor brackets fade in together with the sprite under them, so the cursor is never seen on an empty tile.
+    const ca = popP(ci) >= 0.35 ? 1 : 0;
+    if (ca > 0) {
+      const i = ci, x = gridRect.x + (i % size) * cell, y = gridRect.y + Math.floor(i / size) * cell, e = 2 + cursorPulse * 25;
+      g.globalAlpha = ca; brackets(x + e, y + e, cell - e * 2, Math.floor(time * 4) % 2 ? '#ffffff' : '#ffe24a'); g.globalAlpha = 1;
+    }
+  }
+}
+function drawOverlay() {
+  if (phase === 'intro' && introNew) {
+    // Banner over the empty board: fades in, holds, and is fully gone before any sprite lands.
+    const e = introTotal - introT, a = Math.min(clamp(e / 0.15, 0, 1), clamp((popStart - e) / 0.2, 0, 1));
+    if (a > 0) {
+      g.globalAlpha = a * 0.6; g.fillStyle = '#000'; g.fillRect(0, 0, W, H); g.globalAlpha = a;
+      gtext('LEVEL ' + level, W / 2, H * 0.42, 46, '#ffffff', 'center', glitchT > 0 ? 3 : 0);
+      if (level === 1) gtext('FIND THE GLITCH!', W / 2, H * 0.42 + 48, 22, '#ffe24a', 'center');
+      else text('GET READY', W / 2, H * 0.42 + 48, 16, 'rgba(255,255,255,0.7)');
+      g.globalAlpha = 1;
+    }
+  }
+  if (phase === 'reveal') {
+    g.globalAlpha = 0.45; g.fillStyle = '#000'; g.fillRect(0, 0, W, H); g.globalAlpha = 1;
+    outlineCell(glitchIndex, '#ff4bff');
+    const [cx, cy] = cellCenter(glitchIndex);
+    text('GLITCH', cx, gridRect.y - 12, 14, '#ff4bff');
+    gtext(revealMsg, W / 2, H * 0.42, 44, '#ff3b5c', 'center', glitchT > 0 ? 3 : 0);
+    text(lives > 0 ? lives + (lives === 1 ? ' LIFE LEFT' : ' LIVES LEFT') : 'NO LIVES LEFT', W / 2, H * 0.42 + 44, 16, '#f4f4f8');
+  }
+}
+function drawTitle() {
+  const ty = H * 0.14;
+  gtext('GLITCH', W / 2, ty, 48, '#ffffff', 'center', glitchT > 0 ? 2 : 0);
+  gtext('PICK', W / 2, ty + 58, 80, '#ffe24a', 'center', glitchT > 0 ? 3 : 0);
+  // One line of instructions, shrunk to fit any phone width.
+  textFit('FIND THE BROKEN SPRITE • ARROWS MOVE • A PICK • B X-RAY', W / 2, ty + 118, 13, 'rgba(255,255,255,0.95)', W - 20);
+  // Vertical flow: each block stays clear of the one above it, even on a short stage.
+  const ds = Math.min(64, W * 0.16, H * 0.12), gap = ds * 1.9;
+  const dy = Math.max(H * 0.5, ty + 135 + ds / 2);
+  const idx = Math.floor(time / 2.5) % SPRITES.length, key = idx + '|' + Math.round(ds);
+  if (demoKey !== key) {
+    const base = gridFrom(SPRITES[idx].rows);
+    demoA = spriteCanvas(base, ds * DPR); demoB = spriteCanvas(tInvert(base), ds * DPR);
+    demoAr = tint(demoA, RED); demoAc = tint(demoA, CYAN); demoBr = tint(demoB, RED); demoBc = tint(demoB, CYAN);
+    demoKey = key;
+  }
+  sprite(demoA, demoAr, demoAc, W / 2 - gap - ds / 2, dy - ds / 2, ds);
+  sprite(demoB, demoBr, demoBc, W / 2 - ds / 2, dy - ds / 2, ds);
+  sprite(demoA, demoAr, demoAc, W / 2 + gap - ds / 2, dy - ds / 2, ds);
+  brackets(W / 2 - ds / 2 - 8, dy - ds / 2 - 8, ds + 16, Math.floor(time * 3) % 2 ? '#ffffff' : '#ffe24a');
+  text('LIKE THIS', W / 2, dy + ds / 2 + 22, 12, 'rgba(255,255,255,0.6)');
+  const py = Math.max(H * 0.74, dy + ds / 2 + 76), by = Math.max(H * 0.86, py + 60);
+  // Blinking start prompt: bright / dim, both states legible.
+  const on = Math.floor(time * 2) % 2 === 0;
+  g.globalAlpha = on ? 1 : 0.6; text('PRESS A TO START', W / 2, py, 24, on ? '#ffe24a' : '#ffffff'); g.globalAlpha = 1;
+  text('OR TAP THE SCREEN', W / 2, py + 28, 12, 'rgba(255,255,255,0.7)');
+  text(best ? 'BEST ' + best : 'NO SCORE YET', W / 2, by, 16, '#3de8ff');
+  titleProtect = [py - 20, py + 44];
+}
+function drawEnd() {
+  const won = phase === 'win';
+  if (won) { gtext('MATRIX PATCHED', W / 2, H * 0.26, 38, '#3dff7a', 'center', 2); text('YOU WIN!', W / 2, H * 0.26 + 54, 40, '#ffe24a'); }
+  else { gtext('SYSTEM CRASH', W / 2, H * 0.26, 44, '#ff3b5c', 'center', 3); text('GAME OVER', W / 2, H * 0.26 + 54, 30, '#ffffff'); }
+  text('SCORE ' + score, W / 2, H * 0.5, 24, '#f4f4f8');
+  if (newBest) { if ((time % 0.8) < 0.5) text('NEW BEST!', W / 2, H * 0.5 + 36, 18, '#ffe24a'); }
+  else text('BEST ' + best, W / 2, H * 0.5 + 36, 16, '#3de8ff');
+  text('LEVEL ' + level + ' OF ' + MAX_LEVEL, W / 2, H * 0.5 + 64, 14, 'rgba(255,255,255,0.75)');
+  text('PRESS A TO RESTART', W / 2, H * 0.78, 22, Math.floor(time * 2) % 2 ? '#ffe24a' : '#ffffff');
+  text('OR TAP THE SCREEN', W / 2, H * 0.78 + 28, 12, 'rgba(255,255,255,0.7)');
+}
+function render() {
+  const bg = phase === 'title' ? BGS[0] : BGS[(level - 1) % BGS.length];
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  drawBackdrop();
+  if (phase === 'title') { drawTitle(); protect = titleProtect; }
+  else if (phase === 'win' || phase === 'lose') {
+    protect = [H * 0.5 - 26, H * 0.78 + 44];
+    for (const p of particles) { g.globalAlpha = clamp(p.life / p.max, 0, 1); g.fillStyle = p.col; g.fillRect(p.x - p.s / 2, p.y - p.s / 2, p.s, p.s); }
+    g.globalAlpha = 1; drawEnd();
+  }
+  else { protect = (phase === 'intro' && introNew && roundT < popStart) ? [H * 0.42 - 40, H * 0.42 + 72] : null; drawHUD(); drawBoard(); drawOverlay(); }
+  if (phase !== 'win' && phase !== 'lose') for (const p of particles) { g.globalAlpha = clamp(p.life / p.max, 0, 1); g.fillStyle = p.col; g.fillRect(p.x - p.s / 2, p.y - p.s / 2, p.s, p.s); }
+  g.globalAlpha = 1;
+  for (const f of floaters) { g.globalAlpha = clamp(f.life / 0.4, 0, 1); text(f.text, f.x, f.y - (1 - f.life) * 50, f.size, f.col); }
+  g.globalAlpha = 1;
+  if (flashT > 0) { g.fillStyle = `rgba(255,40,70,${(flashT / 0.18) * 0.35})`; g.fillRect(0, 0, W, H); }
+  compose();
+}
+function compose() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  const mag = shakeT > 0 ? shakeT * 14 : 0; const sx = mag ? rnd(-mag, mag) : 0, sy = mag ? rnd(-mag, mag) : 0;
+  if (glitchT <= 0) { ctx.drawImage(buf, sx, sy, W, H); return; }
+  let y = 0;
+  while (y < H) {
+    const h = Math.min(H - y, rnd(4, 30));
+    const guarded = protect && y + h > protect[0] && y < protect[1];
+    const off = guarded ? 0 : (Math.random() < 0.45 ? rnd(-22, 22) : 0);
+    ctx.drawImage(buf, 0, y * DPR, buf.width, h * DPR, sx + off, sy + y, W, h);
+    if (Math.random() < 0.12) { ctx.fillStyle = Math.random() < 0.5 ? 'rgba(255,42,74,0.6)' : 'rgba(42,216,255,0.6)'; ctx.fillRect(0, sy + y, W, 2); }
+    y += h;
+  }
+}
+
+// ---------- boot ----------
+window.GLITCH_PICK = { state: () => ({ phase, level, lives, score, size, glitch: glitchIndex, cursor: { x: cursor.x, y: cursor.y }, xray, timer, best, type: glitchType, roundT, introT, introTotal, popStart, popDur }) };
+resize(); window.addEventListener('resize', resize);
+let last = performance.now();
+function frame(now) { const dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now; update(dt); render(); requestAnimationFrame(frame); }
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
