@@ -14,17 +14,21 @@
   @font-face{font-family:"Kenney Future Narrow";src:url("assets/fonts/KenneyFutureNarrow.ttf") format("truetype");font-display:swap}
 </style>
 <script src="assets/phaser.min.js"></script>
+<script src="assets/gamepad.js"></script>
 </head>
 <body>
 <div id="game"></div>
 <script>
 'use strict';
 // ===================== POCKET PALS — Phaser 3 overhaul =====================
-const W = 390, H = 760;
+const PW = 390, PH = 760;     // portrait base — touch: the original game
+const LW = 844, LH = 390;     // landscape base — controller: no deck, the room fills the phone
+let W = PW, H = PH;           // the live size: setLandscape() sets it, then the scene rebuilds at it
 const SAVE_KEY = 'pocketpals_save_v2';
 const FONT = '"Kenney Future Narrow", "Courier New", Courier, monospace';
 const RM = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-const FLOOR_Y = 506;          // pet feet line — 2 px above the rug's top edge (508) so the whole animal draws above the rug
+// the pet's feet line lives in each layout (L.floorY): 506 in portrait — 2 px above the rug's top edge (508) so the whole animal
+// draws above the rug; 324 in landscape, the same 2 px over its rug (326)
 const PET_SCALE = 3;
 const BODY_LIFT = 16 * PET_SCALE;   // the head rides 16 source rows above the feet line; the drawn torso fills that space under it
 
@@ -147,11 +151,11 @@ function kitButton(sc, x, y, color, o){
   c.btn = b;
   const items = [b];
   const hasTop = !!(o.icon || o.tex);
-  const topY = o.label ? -6 : 0;
+  const topY = o.label ? (o.topY == null ? -6 : o.topY) : 0;
   if (o.icon){ const ic = itemIcon(sc, o.icon, o.iconBox || 44); ic.setPosition(0, topY); items.push(ic); }
   if (o.tex){ const t = sc.add.image(0, topY, o.tex).setScale(o.texScale == null ? 2 : o.texScale); if (o.texTint) t.setTint(o.texTint); c.texImg = t; items.push(t); }
   // label ink is read from o.textColor; o.color is the button FACE key, never the text colour (ink passes AA on all five kit faces; white does not)
-  if (o.label){ items.push(tx(sc, 0, hasTop ? 15 : 0, o.label, o.fontSize || 12, o.textColor || '#1a1626').setShadow(0,0,'#000000',0,false,false)); }
+  if (o.label){ items.push(tx(sc, 0, hasTop ? (o.labelY == null ? 15 : o.labelY) : 0, o.label, o.fontSize || 12, o.textColor || '#1a1626').setShadow(0,0,'#000000',0,false,false)); }
   c.add(items);
   c.setSize(size, size);
   if (o.onClick){
@@ -182,6 +186,82 @@ function pop(sc, x, y, str, color){
   sc.tweens.add({ targets:t, scale:1, duration:160, ease:'Back.easeOut' });
   sc.tweens.add({ targets:t, y:y-46, alpha:0, duration:750, ease:'Cubic.easeOut', onComplete:()=>t.destroy() });
 }
+
+// ---------------------------- controller = widescreen ----------------------------
+// Chris's rule, one part for every game: a pad connects → landscape base, no deck, fullscreen; it disconnects → the touch layout is back.
+// Each scene reads PAD.mode in create() through these layouts.  The PORTRAIT numbers are the original game's, untouched; the landscape
+// numbers are the same room rebuilt wide — the five actions in a column on the right, the closet a centred panel.
+function padMode(){ return !!(window.PAD && PAD.mode === 'pad'); }
+function setLandscape(on){
+  W = on ? LW : PW; H = on ? LH : PH;
+  // setGameSize, not resize: in Phaser 3.90 resize() leaves the FIT display size at the old base (measured: 200x390 after resize+refresh)
+  try { window.game.scale.setGameSize(W, H); } catch (e) {}
+  // rebuild the live scene(s) at the new size — state lives in S, so nothing is lost; Preload finishes on its own
+  window.game.scene.getScenes(true).forEach(sc=>{ if (sc.sys.settings.key !== 'Preload') sc.scene.restart(); });
+}
+function titleLayout(){
+  if (!padMode()) return { W:PW, H:PH, wall:{ x:195, y:300, w:390, h:600 }, lineY:600, floor:{ x:195, y:680, w:390, h:160 },
+    logo:{ x:195, y:170 }, pocketY:128, palsY:176, subY:214, hero:{ x:195, y:452 }, heartY:400, promptY:570, instrY:[620, 642], creditY:738,
+    chooseY:326, cards:{ x0:195, y:440, dx:86 }, burstY:380 };
+  // logo and the words on the left, the hero and the pal cards on the right — the floor line drops to 292
+  return { W:LW, H:LH, wall:{ x:422, y:145, w:844, h:290 }, lineY:292, floor:{ x:422, y:342, w:844, h:96 },
+    logo:{ x:180, y:118 }, pocketY:76, palsY:124, subY:162, hero:{ x:640, y:326 }, heartY:274, promptY:246, instrY:[292, 314], creditY:368,
+    chooseY:216, cards:{ x0:640, y:300, dx:86 }, burstY:290 };
+}
+function playLayout(){
+  if (!padMode()) return { W:PW, H:PH, floorY:506, homeX:195, walkMin:70, walkMax:320,
+    wall:{ x:195, y:290, w:390, h:380 }, baseY:482, floor:{ x:195, y:560, w:390, h:148 }, rug:{ x:195, y:540, w:192, h:64 },
+    win:{ x:300, y:210 }, poster:{ x:86, y:215 }, zone:{ x:195, y:367, w:390, h:534 },
+    coin:{ x1:50, x2:340, y1:140, y2:430 }, feed:{ x1:60, x2:330 }, ball:{ x1:50, x2:340 },
+    hud:{ nameX:195, sndX:358, meters:{ x0:14, dx:92 } }, hint:null,
+    deck:true, deckPanel:{ x:195, y:698, w:390, h:124 }, btns:{ x0:39, dx:78, y:676 }, floorHint:{ x:195, y:725 },
+    sheetPet:{ x:195, y:336 },
+    sheet:{ top:360, w:390, h:400, title:{ x:195, y:386 }, coins:{ ix:34, tx:48, y:386 }, close:{ x:362, y:386 }, tabs:{ x1:115, x2:275, y:430, scale:1.5 }, cards:{ x0:195, dx:120, y0:524, dy:146 } } };
+  // the room fills the screen: wall 100..304, floor 304..390, pet feet on 324; the meters move to the right of the top bar
+  return { W:LW, H:LH, floorY:324, homeX:422, walkMin:80, walkMax:700,
+    wall:{ x:422, y:202, w:844, h:204 }, baseY:302, floor:{ x:422, y:347, w:844, h:86 }, rug:{ x:422, y:350, w:192, h:48 },
+    win:{ x:600, y:200 }, poster:{ x:120, y:200 }, zone:{ x:422, y:245, w:844, h:290 },
+    coin:{ x1:60, x2:690, y1:140, y2:280 }, feed:{ x1:60, x2:690 }, ball:{ x1:50, x2:690 },
+    hud:{ nameX:422, sndX:812, meters:{ x0:456, dx:96 } }, hint:{ x:632, y:26, text:'A TAP · B BACK · START PAUSE' },
+    deck:false, deckPanel:null, btns:{ x0:790, y0:134, dy:54, scale:1.25, iconBox:36, topY:-8, labelY:18, fontSize:11, column:{ x:790, y:242, w:100, h:284 } }, floorHint:null,
+    sheetPet:{ x:64, y:286 },
+    sheet:{ top:9, w:600, h:372, title:{ x:172, y:32 }, coins:{ ix:240, tx:254, y:32 }, close:{ x:690, y:32 }, tabs:{ x1:342, x2:502, y:36, scale:1.2 }, cards:{ x0:422, dx:130, y0:150, dy:118 } } };
+}
+
+// The hand: in controller mode the stick moves a pixel cursor and A taps through Phaser's own input pipeline — a synthetic mouse event
+// at the hand's position, so a pad tap fires exactly what a finger would (same hit test, same hover, same stopPropagation).
+function syn(sc, type, x, y, buttons){
+  const cv = window.game.canvas, r = cv.getBoundingClientRect(), gs = window.game.scale.gameSize;
+  cv.dispatchEvent(new MouseEvent(type, { bubbles:true, cancelable:true, view:window, button:0, buttons,
+    clientX:r.left + x * r.width / gs.width, clientY:r.top + y * r.height / gs.height }));
+}
+const Hand = {
+  attach(sc, x, y){
+    sc.padMode = padMode();
+    sc.hx = x; sc.hy = y; sc.hoverObj = null;
+    sc.ring = sc.add.rectangle(x, y, 10, 10, 0xffffff, 0.12).setStrokeStyle(2, 0xffffff).setDepth(999).setVisible(false);
+    sc.hand = sc.add.image(x, y, 'cursor').setOrigin(0, 0).setDepth(1000).setScale(2).setVisible(sc.padMode);
+    sc.handInit = sc.padMode;   // first update: one move at the start position, so the hover ring is right before the stick is touched
+    // the plugin-level over/out events pass an ARRAY of the objects that changed state (3.60+); the frame wants the top-most one
+    const go = (o)=>{ if (Array.isArray(o)) o = o[o.length - 1]; return (o && o.type) ? o : ((o && (o.object || o.gameObject)) || null); };
+    sc.input.on('pointerover', (p, o)=>{ sc.hoverObj = go(o); Hand.syncRing(sc); });
+    sc.input.on('pointerout', (p, o)=>{ const g = go(o); if (sc.hoverObj === g){ sc.hoverObj = null; Hand.syncRing(sc); } });
+  },
+  syncRing(sc){
+    const o = sc.padMode ? sc.hoverObj : null;   // the floor zone and the sheet backdrop are hover targets without a frame
+    if (!sc.ring || !o || o === sc.zone || o === sc.backdrop || !o.getBounds || !o.active || !o.visible){ if (sc.ring) sc.ring.setVisible(false); return; }
+    const b = o.getBounds();
+    sc.ring.setPosition(b.x + b.width/2, b.y + b.height/2).setSize(b.width + 8, b.height + 8).setVisible(true);
+  },
+  update(sc, dt){
+    if (!sc.padMode || !window.PAD) return;
+    const a = PAD.axis(), sp = 560 * (dt / 1000), L = sc.L;
+    const nx = Phaser.Math.Clamp(sc.hx + a.x * sp, 4, L.W - 4), ny = Phaser.Math.Clamp(sc.hy + a.y * sp, 4, L.H - 4);
+    if (sc.handInit || nx !== sc.hx || ny !== sc.hy){ sc.handInit = false; sc.hx = nx; sc.hy = ny; sc.hand.setPosition(nx, ny); syn(sc, 'mousemove', nx, ny, 0); }
+  },
+  tap(sc){ if (!sc.padMode) return; syn(sc, 'mousedown', sc.hx, sc.hy, 1); syn(sc, 'mouseup', sc.hx, sc.hy, 0); },
+  clear(sc){ sc.hoverObj = null; Hand.syncRing(sc); }
+};
 
 // ---------------------------- generated textures (zero-asset parts) ----------------------------
 function pat(g, rows, ox, oy, colors){
@@ -274,6 +354,9 @@ function makeTextures(sc){
   pat(g, ['....XXXXXXXX....','..XX........XX..','.X............X.','.X............X.','.X.....XX.....X.','.X....XXXX....X.','.X....XXXX....X.','.X.....XX.....X.','.X............X.','.X............X.','..XX........XX..','....XXXXXXXX....'], 0, 2, {X:'#ffffff'}); g.generateTexture('g-flip',16,16); g.clear();
   for (let x=0; x<16; x++){ const y = 7 + Math.round(3*Math.sin(x/15*Math.PI*3)); g.fillStyle(0xffffff); g.fillRect(x, y, 1, 2); }
   g.generateTexture('g-wiggle',16,16); g.clear();
+  // controller hand: 12x14 pixel arrow, white fill with an ink outline (reads on stone, floor and kit panels alike)
+  pat(g, ['X...........','XX..........','XWX.........','XWWX........','XWWWX.......','XWWWWX......','XWWWWWX.....','XWWWWWWX....','XWWWWWWWX...','XWWWWXXXXX..','XWWXWWX.....','XWX.XWWX....','XX..XWWX....','....XX......'], 0, 0, {X:0x1a1626,W:0xffffff});
+  g.generateTexture('cursor',12,14); g.clear();
   g.destroy();
 }
 
@@ -309,40 +392,52 @@ class Preload extends Phaser.Scene {
 class Title extends Phaser.Scene {
   constructor(){ super('Title'); }
   create(){
+    this.L = titleLayout();
+    const L = this.L;
     // no camera fade here on purpose: a fade that starts while the loop is paused shows a black title
     this.started = false; this.pickedAt = -9999;
     // den backdrop — untinted, exactly as lit as the Play room
-    this.add.tileSprite(W/2, 300, W, 600, 'tiles', TILE.wall);
-    this.add.tileSprite(W/2, 680, W, 160, 'tiles', TILE.floor);
-    this.add.rectangle(W/2, 600, W, 4, 0x1a1626);
+    this.add.tileSprite(L.wall.x, L.wall.y, L.wall.w, L.wall.h, 'tiles', TILE.wall);
+    this.add.tileSprite(L.floor.x, L.floor.y, L.floor.w, L.floor.h, 'tiles', TILE.floor);
+    this.add.rectangle(L.wall.x, L.lineY, L.wall.w, 4, 0x1a1626);
     // logo on a kit panel (tall enough that the subtitle clears the bottom border)
-    panel(this, W/2, 170, 330, 146);
-    panel(this, W/2, 170, 318, 134, 'ui-blue');
-    tx(this, W/2, 128, 'POCKET', 18, '#ffffff').setLetterSpacing(6);
-    tx(this, W/2, 176, 'PALS', 46, '#ffd93d').setLetterSpacing(4);
-    tx(this, W/2, 214, 'VIRTUAL PET  ·  TAP ARCADE', 13, '#bfe8ff');
+    panel(this, L.logo.x, L.logo.y, 330, 146);
+    panel(this, L.logo.x, L.logo.y, 318, 134, 'ui-blue');
+    tx(this, L.logo.x, L.pocketY, 'POCKET', 18, '#ffffff').setLetterSpacing(6);
+    tx(this, L.logo.x, L.palsY, 'PALS', 46, '#ffd93d').setLetterSpacing(4);
+    tx(this, L.logo.x, L.subY, 'VIRTUAL PET  ·  TAP ARCADE', 13, '#bfe8ff');
     // the hero — the whole creature (drawn torso under the kit face) over a soft floor shadow
-    this.petC = this.add.container(W/2, 452).setDepth(20);
+    this.petC = this.add.container(L.hero.x, L.hero.y).setDepth(20);
     this.petC.add(this.add.image(0, 4, 'softshadow').setScale(4, 1.6).setAlpha(0.5));
     this.petImg = null;
     if (S.pet) this.showPet(S.pet); else this.choose();
     this.time.addEvent({ delay:2800, loop:true, callback:()=>{
       if (!this.petImg) return;
       if (Math.random() < 0.6) this.petImg.setFlipX(!this.petImg.flipX);
-      burst(this, 'heart', W/2+Phaser.Math.Between(-40,40), 400, 1, { speedY:{min:-80,max:-40}, speedX:{min:-15,max:15}, gravityY:-20, lifespan:1200, scale:{start:2,end:1} });
+      burst(this, 'heart', L.hero.x+Phaser.Math.Between(-40,40), L.heartY, 1, { speedY:{min:-80,max:-40}, speedX:{min:-15,max:15}, gravityY:-20, lifespan:1200, scale:{start:2,end:1} });
     }});
-    // the one start prompt — blinks in both the choose and the picked state
-    this.startPrompt = tx(this, W/2, 570, 'TAP A PAL TO START', 18, '#ffd93d').setLetterSpacing(2).setDepth(30);
+    // the one start prompt — blinks in both the choose and the picked state; it speaks the pad's language when a pad is on
+    this.startPrompt = tx(this, L.logo.x, L.promptY, padMode() ? 'A TAPS  ·  START BEGINS' : 'TAP A PAL TO START', 18, '#ffd93d').setLetterSpacing(2).setDepth(30);
     this.tweens.add({ targets:this.startPrompt, alpha:0.15, duration:520, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
-    tx(this, W/2, 620, 'TAP YOUR PAL TO PET IT AND EARN COINS', 14, '#ffffff');
-    tx(this, W/2, 642, 'KEEP IT FED, PLAYED, RESTED AND CLEAN', 14, '#ffffff');
-    tx(this, W/2, 738, 'by Wozniak - Pocket Arcade', 13, '#ffffff').setShadow(1, 1, '#000000', 0, true, true);
+    tx(this, L.logo.x, L.instrY[0], 'TAP YOUR PAL TO PET IT AND EARN COINS', 14, '#ffffff');
+    tx(this, L.logo.x, L.instrY[1], 'KEEP IT FED, PLAYED, RESTED AND CLEAN', 14, '#ffffff');
+    tx(this, L.logo.x, L.creditY, 'by Wozniak - Pocket Arcade', 13, '#ffffff').setShadow(1, 1, '#000000', 0, true, true);
     // input
     this.input.on('pointerdown', ()=>{ if (S.pet && this.time.now - this.pickedAt > 500) this.start(); });
     if (this.input.keyboard){
       ['A','ENTER','SPACE'].forEach(k=>this.input.keyboard.on('keydown-'+k, ()=>{ if (S.pet && this.time.now - this.pickedAt > 400) this.start(); }));
     }
+    // controller: the hand starts over the first pal card; A taps what it hovers, START begins
+    this.bindPad(L.cards.x0 - 1.5*L.cards.dx, L.cards.y);
   }
+  bindPad(hx, hy){
+    Hand.attach(this, hx, hy);
+    if (!window.PAD) return;
+    const un = [ PAD.on('A', ()=>Hand.tap(this)),
+                 PAD.on('START', ()=>{ if (S.pet && this.time.now - this.pickedAt > 400) this.start(); }) ];
+    this.events.once('shutdown', ()=>un.forEach(f=>f()));
+  }
+  update(time, dt){ Hand.update(this, Math.min(dt, 50)); }
   showPet(id){
     const d = PETS[id];
     this.heroC = this.add.container(0, 0);   // torso + head bob and breathe as one creature
@@ -356,11 +451,12 @@ class Title extends Phaser.Scene {
     this.tweens.add({ targets:this.heroC, scaleX:0.985, scaleY:1.015, duration:900, yoyo:true, repeat:-1, ease:'Sine.easeInOut' });
   }
   choose(){
-    this.chooseTxt = tx(this, W/2, 326, 'CHOOSE YOUR PAL', 18, '#ffd93d');
+    const L = this.L;
+    this.chooseTxt = tx(this, L.cards.x0, L.chooseY, 'CHOOSE YOUR PAL', 18, '#ffd93d');
     this.pickers = [];
     PET_IDS.forEach((id, i)=>{
-      const d = PETS[id], x = W/2 + (i-1.5)*86;
-      const c = this.add.container(x, 440).setDepth(20);
+      const d = PETS[id], x = L.cards.x0 + (i-1.5)*L.cards.dx;
+      const c = this.add.container(x, L.cards.y).setDepth(20);
       c.add(panel(this, 0, 0, 78, 104));
       c.add(this.add.image(0, 38, d.tex).setOrigin(0.5, 1).setScale(1.4));
       c.add(tx(this, 0, -36, d.name, 13, '#ffffff'));
@@ -376,7 +472,7 @@ class Title extends Phaser.Scene {
     S.pet = id; S.owned = []; S.worn = []; S.m = { food:80, fun:80, energy:80, clean:80 }; save();   // a new pal starts every meter at 80
     this.chooseTxt.destroy();
     this.pickers.forEach(c=>this.tweens.add({ targets:c, alpha:0, y:c.y+30, duration:250, ease:'Cubic.easeIn', onComplete:()=>c.destroy() }));
-    this.time.delayedCall(260, ()=>{ this.showPet(id); burst(this, 'spark', W/2, 380, 14, { tint:[0xffd93f,0xff5fa2,0xffffff], speed:{min:60,max:160}, scale:{start:1.4,end:0}, lifespan:600 }); });
+    this.time.delayedCall(260, ()=>{ this.showPet(id); burst(this, 'spark', this.L.hero.x, this.L.burstY, 14, { tint:[0xffd93f,0xff5fa2,0xffffff], speed:{min:60,max:160}, scale:{start:1.4,end:0}, lifespan:600 }); });
   }
   start(){
     if (this.started) return;
@@ -391,12 +487,14 @@ class Title extends Phaser.Scene {
 class Play extends Phaser.Scene {
   constructor(){ super('Play'); }
   create(){
+    this.L = playLayout();
+    this.halted = false;   // START pause: tweens and the clock freeze, the pause card swallows taps
     this.cameras.main.fadeIn(300, 0, 0, 0);
     this.busy = false; this.cool = {}; this.tapTimes = []; this.dizzyUntil = 0; this.lastTap = 0; this.lastStop = -9999;
     this.target = null; this.facing = 1; this.walkAcc = 0; this.sheetOpen = false; this.tricking = false;
     this.coinsOnScreen = 0; this.bub = null; this.toastT = null; this.act = {}; this.bars = {}; this.accCards = []; this.flies = [];
     this.keys = this.input.keyboard ? this.input.keyboard.createCursorKeys() : { left:{isDown:false}, right:{isDown:false} };
-    this.buildRoom(); this.buildHUD(); this.buildPet(); this.buildButtons(); this.buildSheet(); this.bindInput();
+    this.buildRoom(); this.buildHUD(); this.buildPet(); this.buildButtons(); this.buildSheet(); this.bindInput(); this.bindPad();
     this.refreshOffline();
     this.time.addEvent({ delay:1000, loop:true, callback:()=>this.tick() });
     this.time.addEvent({ delay:6000, loop:true, callback:()=>this.needsCheck() });
@@ -406,35 +504,37 @@ class Play extends Phaser.Scene {
 
   // ---------- room ----------
   buildRoom(){
-    this.add.tileSprite(W/2, 290, W, 380, 'tiles', TILE.wall).setDepth(0);           // wall 100..480
-    this.add.rectangle(W/2, 482, W, 6, 0x3a2f4a).setDepth(1);                           // baseboard
-    this.add.tileSprite(W/2, 560, W, 148, 'tiles', TILE.floor).setDepth(0);          // floor 486..634
-    this.add.tileSprite(W/2, 540, 192, 64, 'tiles', TILE.rug).setDepth(1);           // rug
+    const L = this.L;
+    this.add.tileSprite(L.wall.x, L.wall.y, L.wall.w, L.wall.h, 'tiles', TILE.wall).setDepth(0);
+    this.add.rectangle(L.wall.x, L.baseY, L.wall.w, 6, 0x3a2f4a).setDepth(1);                  // baseboard
+    this.add.tileSprite(L.floor.x, L.floor.y, L.floor.w, L.floor.h, 'tiles', TILE.floor).setDepth(0);
+    this.add.tileSprite(L.rug.x, L.rug.y, L.rug.w, L.rug.h, 'tiles', TILE.rug).setDepth(1);    // rug
     // window
-    const win = this.add.container(300, 210).setDepth(2);
+    const win = this.add.container(L.win.x, L.win.y).setDepth(2);
     win.add(panel(this, 0, 0, 104, 88, 'ui-blue'));
     win.add(this.add.rectangle(0, 0, 88, 72, 0x9ad9ff, 0.55));
     win.add(this.add.rectangle(0, 0, 4, 72, 0x1a1626));
     win.add(this.add.rectangle(0, 0, 88, 4, 0x1a1626));
     // poster
-    const poster = this.add.container(86, 215).setDepth(2);
+    const poster = this.add.container(L.poster.x, L.poster.y).setDepth(2);
     poster.add(panel(this, 0, 0, 64, 84, 'ui-yellow'));
     poster.add(this.add.image(0, 0, 'heart').setScale(4));
     // floor tap zone
-    this.zone = this.add.zone(W/2, 367, W, 534).setInteractive().setDepth(1);
+    this.zone = this.add.zone(L.zone.x, L.zone.y, L.zone.w, L.zone.h).setInteractive().setDepth(1);
   }
 
   // ---------- HUD ----------
   buildHUD(){
+    const L = this.L, HM = L.hud.meters;
     this.hud = this.add.container(0, 0).setDepth(100);
     this.hud.add(panel(this, 68, 26, 112, 32));
     this.hud.add(this.add.image(34, 26, 'coin').setScale(1.4));
     this.coinTxt = tx(this, 48, 26, '' + S.coins, 15, '#ffd93d').setOrigin(0, 0.5);
     this.hud.add(this.coinTxt);
-    this.nameTxt = tx(this, W/2, 26, PETS[S.pet].name + ' · HAPPY', 12, '#ffffff');
+    this.nameTxt = tx(this, L.hud.nameX, 26, PETS[S.pet].name + ' · HAPPY', 12, '#ffffff');
     this.hud.add(this.nameTxt);
     METER_DEF.forEach((md, i)=>{
-      const x0 = 14 + i*92;
+      const x0 = HM.x0 + i*HM.dx;
       this.hud.add(itemIcon(this, md.icon, 24).setPosition(x0+12, 72));
       // 6 px bar: dark 8 px track, bright fill whose width is exactly stat% of the 56 px inner track
       this.hud.add(this.add.rectangle(x0+58, 72, 60, 8, 0x0f0d18).setStrokeStyle(1, 0x4a4360));
@@ -443,8 +543,10 @@ class Play extends Phaser.Scene {
       this.bars[md.k] = { fill, w:56, col:md.col };
       this.hud.add(tx(this, x0+58, 90, md.k.toUpperCase(), 12, '#b8b2c8'));
     });
-    this.sndBtn = kitButton(this, 358, 26, 'grey', { scale:1, tex:S.muted ? 'g-mute' : 'g-sound', texScale:2, onClick:()=>this.toggleMute() });
+    this.sndBtn = kitButton(this, L.hud.sndX, 26, 'grey', { scale:1, tex:S.muted ? 'g-mute' : 'g-sound', texScale:2, onClick:()=>this.toggleMute() });
     this.hud.add(this.sndBtn);
+    // controller mode: the one line that tells a pad player which button does what
+    if (L.hint) this.hud.add(tx(this, L.hint.x, L.hint.y, L.hint.text, 12, '#b8b2c8').setShadow(1, 1, '#000000', 0, true, true));
   }
   toggleMute(){ S.muted = !S.muted; this.sndBtn.texImg.setTexture(S.muted ? 'g-mute' : 'g-sound'); if (!S.muted) sfx(this, 'click', 0.5); save(); }
   setBar(k, v, instant){
@@ -490,7 +592,7 @@ class Play extends Phaser.Scene {
   coinLoop(){ if (!this.scene.isActive()) return; this.spawnCoin(); this.time.delayedCall(Phaser.Math.Between(6000,10000), ()=>this.coinLoop()); }
   spawnCoin(){
     if (this.coinsOnScreen >= 3 || this.sheetOpen) return;
-    const x = Phaser.Math.Between(50, 340), y = Phaser.Math.Between(140, 430), val = Phaser.Math.Between(1, 3);
+    const C = this.L.coin, x = Phaser.Math.Between(C.x1, C.x2), y = Phaser.Math.Between(C.y1, C.y2), val = Phaser.Math.Between(1, 3);
     const c = this.add.image(x, y, 'coin').setDepth(10).setScale(0).setInteractive({ useHandCursor:true });
     this.coinsOnScreen++;
     this.tweens.add({ targets:c, scale:1.6, duration:350, ease:'Back.easeOut' });
@@ -514,7 +616,7 @@ class Play extends Phaser.Scene {
   buildPet(){
     const d = PETS[S.pet];
     // the pet sits ABOVE the rug (depth 1) and every room prop — the whole animal draws over the bed, never under it
-    this.petC = this.add.container(W/2, FLOOR_Y).setDepth(30);
+    this.petC = this.add.container(this.L.homeX, this.L.floorY).setDepth(30);
     this.shadow = this.add.image(0, 6, 'softshadow').setScale(3.75, 1.5).setAlpha(0.55);   // 120x15 soft dark ellipse on the floor, centred just under the feet
     this.body = this.add.container(0, 0);                                                    // everything inside bobs, squashes and spins together
     this.capeImg = this.add.image(0, 0, 'acc-cape').setOrigin(0.5, 0).setScale(PET_SCALE).setVisible(false);   // cape at the pet's scale: 120x72 behind the torso
@@ -543,7 +645,7 @@ class Play extends Phaser.Scene {
     this.petImg.setFlipX(dir < 0);
     for (const id in this.ovX){ this.ov[id].setFlipX(dir < 0); this.ov[id].x = dir < 0 ? -this.ovX[id] : this.ovX[id]; }
   }
-  petWalkTo(x){ this.target = Phaser.Math.Clamp(x, 70, 320); }
+  petWalkTo(x){ this.target = Phaser.Math.Clamp(x, this.L.walkMin, this.L.walkMax); }
   squash(sx, sy, dur){
     this.tweens.killTweensOf(this.body);
     this.body.setScale(sx, sy);
@@ -555,7 +657,7 @@ class Play extends Phaser.Scene {
   }
   petTap(){
     const now = this.time.now;
-    if (this.busy || this.sheetOpen || now - this.lastTap < 450) return;
+    if (this.halted || this.busy || this.sheetOpen || now - this.lastTap < 450) return;
     this.lastTap = now; this.target = null; this.body.y = 0;
     if (now < this.dizzyUntil){ this.bubble({ text:'...' }); sfx(this, 'low', 0.4); return; }
     this.tapTimes = this.tapTimes.filter(t=>now - t < 10000); this.tapTimes.push(now);
@@ -592,7 +694,10 @@ class Play extends Phaser.Scene {
 
   // ---------- buttons ----------
   buildButtons(){
-    panel(this, W/2, 698, 390, 124, 'ui-grey', 100);
+    const L = this.L, B = L.btns;
+    // portrait: the deck panel under a row of five; landscape: a slim column on the right, no deck, no hint line
+    if (L.deck) panel(this, L.deckPanel.x, L.deckPanel.y, L.deckPanel.w, L.deckPanel.h, 'ui-grey', 100);
+    else panel(this, B.column.x, B.column.y, B.column.w, B.column.h, 'ui-grey', 100);
     const defs = [
       { k:'feed',  color:'green',  icon:FR.food,  label:'FEED'  },
       { k:'play',  color:'yellow', icon:FR.ball,  label:'PLAY'  },
@@ -601,13 +706,16 @@ class Play extends Phaser.Scene {
       { k:'closet',color:'red',    tex:'acc-hanger', texScale:2, label:'CLOSET' },
     ];
     defs.forEach((bd, i)=>{
-      this.act[bd.k] = kitButton(this, 39 + i*78, 676, bd.color, Object.assign({ onClick:()=>this.action(bd.k) }, bd)).setDepth(101);
+      const x = L.deck ? B.x0 + i*B.dx : B.x0, y = L.deck ? B.y : B.y0 + i*B.dy;
+      const o = { onClick:()=>this.action(bd.k) };
+      ['scale','iconBox','topY','labelY','fontSize'].forEach(k=>{ if (B[k] != null) o[k] = B[k]; });   // set only in landscape; portrait keeps kitButton's defaults
+      this.act[bd.k] = kitButton(this, x, y, bd.color, Object.assign(o, bd)).setDepth(101);
     });
     // one hint line under the buttons (the old keyboard line is gone — this is a phone)
-    tx(this, W/2, 725, 'TAP THE FLOOR TO WALK', 12, '#5e5872').setDepth(101).setShadow(0,0,'#000000',0,false,false);
+    if (L.floorHint) tx(this, L.floorHint.x, L.floorHint.y, 'TAP THE FLOOR TO WALK', 12, '#5e5872').setDepth(101).setShadow(0,0,'#000000',0,false,false);
   }
   action(k){
-    if (this.sheetOpen && k !== 'closet') return;
+    if (this.halted || (this.sheetOpen && k !== 'closet')) return;
     if (k === 'closet'){ this.openSheet(); return; }
     if (this.busy) return;
     const now = this.time.now;
@@ -617,7 +725,7 @@ class Play extends Phaser.Scene {
   }
   toast(msg){
     if (this.toastT) this.toastT.destroy();
-    const c = this.add.container(W/2, 118).setDepth(300);
+    const c = this.add.container(this.L.W/2, 118).setDepth(300);
     const t = tx(this, 0, 0, msg, 12, '#ffffff');
     c.add(panel(this, 0, 0, t.width + 28, 30, 'ui-blue'));
     c.add(t);
@@ -629,7 +737,7 @@ class Play extends Phaser.Scene {
   feed(){
     if (S.m.food >= 100){ this.toast(PETS[S.pet].name + ' IS FULL'); sfx(this, 'tone', 0.4); return; }
     this.busy = true; this.target = null;
-    const fx = Phaser.Math.Clamp(this.petC.x + 80, 60, 330), fy = FLOOR_Y - 20;
+    const fx = Phaser.Math.Clamp(this.petC.x + 80, this.L.feed.x1, this.L.feed.x2), fy = this.L.floorY - 20;
     const f = itemIcon(this, FR.food, 40).setPosition(fx, fy).setDepth(15);
     const baseS = f.scaleX; f.setScale(0);
     this.tweens.add({ targets:f, scale:baseS, duration:250, ease:'Back.easeOut' });
@@ -652,15 +760,15 @@ class Play extends Phaser.Scene {
     this.busy = true; this.target = null; sfx(this, 'tap', 0.4);
     const ball = itemIcon(this, FR.ball, 40).setDepth(15); const bs = ball.scaleX;
     const px = this.petC.x;
-    ball.setPosition(Phaser.Math.Clamp(px + 90, 50, 340), FLOOR_Y - 20).setScale(0);
+    ball.setPosition(Phaser.Math.Clamp(px + 90, this.L.ball.x1, this.L.ball.x2), this.L.floorY - 20).setScale(0);
     this.tweens.add({ targets:ball, scale:bs, duration:250, ease:'Back.easeOut' });
-    const hops = [Phaser.Math.Clamp(px - 90, 50, 340), Phaser.Math.Clamp(px + 60, 50, 340), px + 30];
+    const hops = [Phaser.Math.Clamp(px - 90, this.L.ball.x1, this.L.ball.x2), Phaser.Math.Clamp(px + 60, this.L.ball.x1, this.L.ball.x2), px + 30];
     hops.forEach((txp, i)=>{
       this.time.delayedCall(200 + i*420, ()=>{
         this.tweens.add({ targets:ball, x:txp, duration:380, ease:'Sine.easeInOut' });
-        this.tweens.add({ targets:ball, y:FLOOR_Y - 110, duration:190, ease:'Cubic.easeOut', yoyo:true, onComplete:()=>{
+        this.tweens.add({ targets:ball, y:this.L.floorY - 110, duration:190, ease:'Cubic.easeOut', yoyo:true, onComplete:()=>{
           sfx(this, 'punch', 0.35);
-          burst(this, 'px', ball.x, FLOOR_Y - 4, 3, { tint:0xd8cfc0, speedY:{min:-40,max:-10}, scale:{start:0.6,end:0}, lifespan:300 });
+          burst(this, 'px', ball.x, this.L.floorY - 4, 3, { tint:0xd8cfc0, speedY:{min:-40,max:-10}, scale:{start:0.6,end:0}, lifespan:300 });
         }});
         this.petWalkTo(txp + (txp > this.petC.x ? 50 : -50));
         this.time.delayedCall(200, ()=>{ this.bounce(34); if (i % 2 === 0) burst(this, 'note', this.petC.x, this.petC.y - 150, 1, { speedY:{min:-80,max:-50}, tint:[0xff5fa2,0x5ec8ff,0xffd93d], scale:{start:2,end:1}, lifespan:800 }); });
@@ -678,7 +786,7 @@ class Play extends Phaser.Scene {
   sleep(){
     if (S.m.energy >= 100){ this.toast('NOT TIRED'); sfx(this, 'tone', 0.4); return; }
     this.busy = true; this.target = null; sfx(this, 'whoosh', 0.5);
-    const dim = this.add.rectangle(0, 0, W, H, 0x0b0a12).setOrigin(0).setAlpha(0).setDepth(90);
+    const dim = this.add.rectangle(0, 0, this.L.W, this.L.H, 0x0b0a12).setOrigin(0).setAlpha(0).setDepth(90);
     this.tweens.add({ targets:dim, alpha:0.62, duration:450, ease:'Sine.easeInOut' });
     this.squash(1.1, 0.9, 300);
     const start = S.m.energy, proxy = { v:0 };
@@ -702,7 +810,7 @@ class Play extends Phaser.Scene {
     if (S.m.clean >= 100){ this.toast('SPARKLING CLEAN'); sfx(this, 'tone', 0.4); return; }
     this.busy = true; this.target = null; sfx(this, 'splash', 0.6);
     const em = this.add.particles(0, 0, 'bubble', {
-      x:{ min:this.petC.x - 70, max:this.petC.x + 70 }, y:{ min:FLOOR_Y - 60, max:FLOOR_Y + 10 },
+      x:{ min:this.petC.x - 70, max:this.petC.x + 70 }, y:{ min:this.L.floorY - 60, max:this.L.floorY + 10 },
       speedY:{ min:-90, max:-40 }, speedX:{ min:-20, max:20 }, lifespan:{ min:600, max:1200 },
       scale:{ start:0.6, end:1.2 }, alpha:{ start:0.9, end:0.2 }, frequency:60, quantity:2
     }).setDepth(60);
@@ -717,30 +825,32 @@ class Play extends Phaser.Scene {
 
   // ---------- closet sheet ----------
   buildSheet(){
-    const top = 360;
+    const L = this.L, SH = L.sheet;
+    // portrait: a bottom sheet 360 px down; landscape: a centred panel with the pet lifted to its left so dressing stays visible
     this.sheetRoot = this.add.container(0, 0).setDepth(200).setVisible(false);
-    this.backdrop = this.add.rectangle(0, 0, W, H, 0x000000).setOrigin(0).setAlpha(0).setInteractive();
+    this.backdrop = this.add.rectangle(0, 0, L.W, L.H, 0x000000).setOrigin(0).setAlpha(0).setInteractive();
     this.backdrop.on('pointerdown', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); this.closeSheet(); });
     this.sheetRoot.add(this.backdrop);
-    this.sheet = this.add.container(0, H + 20);
+    this.sheet = this.add.container(0, L.H + 20);
     this.sheetRoot.add(this.sheet);
-    this.sheet.add(panel(this, W/2, top + 200, 390, 400));
-    this.sheet.add(tx(this, W/2, top + 26, 'CLOSET', 16, '#ffffff'));
-    this.sheet.add(this.add.image(34, top + 26, 'coin').setScale(1.3));
-    this.sheetCoins = tx(this, 48, top + 26, '' + S.coins, 13, '#ffd93d').setOrigin(0, 0.5);
+    this.sheet.add(panel(this, L.W/2, SH.top + SH.h/2, SH.w, SH.h));
+    this.sheet.add(tx(this, SH.title.x, SH.title.y, 'CLOSET', 16, '#ffffff'));
+    this.sheet.add(this.add.image(SH.coins.ix, SH.coins.y, 'coin').setScale(1.3));
+    this.sheetCoins = tx(this, SH.coins.tx, SH.coins.y, '' + S.coins, 13, '#ffd93d').setOrigin(0, 0.5);
     this.sheet.add(this.sheetCoins);
-    this.sheet.add(kitButton(this, 362, top + 26, 'red', { scale:1, label:'X', fontSize:14, onClick:()=>this.closeSheet() }));
-    this.tabAcc = kitButton(this, W/2 - 80, top + 70, 'yellow', { label:'OUTFIT', onClick:()=>this.setTab('acc') });
-    this.tabTrick = kitButton(this, W/2 + 80, top + 70, 'yellow', { label:'TRICKS', onClick:()=>this.setTab('tricks') });
+    this.sheet.add(kitButton(this, SH.close.x, SH.close.y, 'red', { scale:1, label:'X', fontSize:14, onClick:()=>this.closeSheet() }));
+    this.tabAcc = kitButton(this, SH.tabs.x1, SH.tabs.y, 'yellow', { label:'OUTFIT', scale:SH.tabs.scale, onClick:()=>this.setTab('acc') });
+    this.tabTrick = kitButton(this, SH.tabs.x2, SH.tabs.y, 'yellow', { label:'TRICKS', scale:SH.tabs.scale, onClick:()=>this.setTab('tricks') });
     this.sheet.add([this.tabAcc, this.tabTrick]);
     this.gridAcc = this.add.container(0, 0); this.gridTrick = this.add.container(0, 0);
     this.sheet.add([this.gridAcc, this.gridTrick]);
-    this.buildAccGrid(top); this.buildTrickGrid(top);
+    this.buildAccGrid(SH.top); this.buildTrickGrid(SH.top);
     this.setTab('acc');
   }
   buildAccGrid(top){
+    const C = this.L.sheet.cards, x0 = C.x0, dx = C.dx, y0 = C.y0, dy = C.dy;
     ACC.forEach((a, i)=>{
-      const x = 195 + ((i % 3) - 1)*120, y = top + 96 + 68 + Math.floor(i/3)*146;
+      const x = x0 + ((i % 3) - 1)*dx, y = y0 + Math.floor(i/3)*dy;
       const c = this.add.container(x, y);
       c.a = a;
       c.add(panel(this, 0, 0, 112, 136));
@@ -789,8 +899,9 @@ class Play extends Phaser.Scene {
     });
   }
   buildTrickGrid(top){
+    const C = this.L.sheet.cards, x0 = C.x0, dx = C.dx, y0 = C.y0, dy = C.dy;
     TRICKS.forEach((t, i)=>{
-      const x = 195 + ((i % 3) - 1)*120, y = top + 96 + 68 + Math.floor(i/3)*146;
+      const x = x0 + ((i % 3) - 1)*dx, y = y0 + Math.floor(i/3)*dy;
       const c = this.add.container(x, y);
       c.t = t;
       c.add(panel(this, 0, 0, 112, 136));
@@ -809,6 +920,7 @@ class Play extends Phaser.Scene {
     this.gridAcc.setVisible(t === 'acc'); this.gridTrick.setVisible(t === 'tricks');
     this.tabAcc.btn.setTexture(t === 'acc' ? 'ui-yellow_pressed' : 'ui-yellow');
     this.tabTrick.btn.setTexture(t === 'tricks' ? 'ui-yellow_pressed' : 'ui-yellow');
+    Hand.clear(this);   // the cards swap under the hand; the next move re-finds them
     sfx(this, 'click', 0.3);
   }
   openSheet(){
@@ -820,8 +932,10 @@ class Play extends Phaser.Scene {
     this.petC.setDepth(210);   // the pet stays lit above the dim backdrop while dressing — its feet and shadow must stay readable
     this.tweens.add({ targets:this.backdrop, alpha:0.45, duration:200 });
     this.tweens.add({ targets:this.sheet, y:0, duration:280, ease:'Back.easeOut' });
-    this.tweens.add({ targets:this.petC, x:195, y:336, scaleX:0.75, scaleY:0.75, duration:280, ease:'Cubic.easeOut' });   // lifted so the feet and their floor shadow clear the sheet's top edge (360)
+    // portrait: lifted to (195, 336) so the feet and their floor shadow clear the sheet's top edge (360); landscape: parked at the panel's left
+    this.tweens.add({ targets:this.petC, x:this.L.sheetPet.x, y:this.L.sheetPet.y, scaleX:0.75, scaleY:0.75, duration:280, ease:'Cubic.easeOut' });
     this.refreshAcc(); this.refreshCoins();
+    Hand.clear(this);
   }
   closeSheet(){
     if (!this.sheetOpen) return;
@@ -829,8 +943,9 @@ class Play extends Phaser.Scene {
     this.petC.setDepth(30);
     sfx(this, 'switch', 0.5);
     this.tweens.add({ targets:this.backdrop, alpha:0, duration:200 });
-    this.tweens.add({ targets:this.sheet, y:H + 20, duration:240, ease:'Cubic.easeIn', onComplete:()=>this.sheetRoot.setVisible(false) });
-    this.tweens.add({ targets:this.petC, x:195, y:FLOOR_Y, scaleX:1, scaleY:1, duration:320, ease:'Back.easeOut' });
+    this.tweens.add({ targets:this.sheet, y:this.L.H + 20, duration:240, ease:'Cubic.easeIn', onComplete:()=>this.sheetRoot.setVisible(false) });
+    this.tweens.add({ targets:this.petC, x:this.L.homeX, y:this.L.floorY, scaleX:1, scaleY:1, duration:320, ease:'Back.easeOut' });
+    Hand.clear(this);
   }
   trick(id){
     if (this.tricking || !this.sheetOpen) return;
@@ -856,7 +971,7 @@ class Play extends Phaser.Scene {
           this.tweens.add({ targets:this.petC, x:this.petC.x + dx, duration:150, ease:'Sine.easeInOut' });
           this.tweens.add({ targets:b, angle:(i % 2 ? 1 : -1)*10, duration:150, yoyo:true });
           burst(this, 'note', this.petC.x, this.petC.y - 140, 1, { tint:[0xff5fa2,0x5ec8ff,0xffd93d], speedY:{min:-80,max:-50}, scale:{start:2,end:1}, lifespan:700 });
-          if (i < 6) this.time.delayedCall(170, step); else { this.tweens.add({ targets:this.petC, x:195, duration:150 }); done(); }
+          if (i < 6) this.time.delayedCall(170, step); else { this.tweens.add({ targets:this.petC, x:this.L.homeX, duration:150 }); done(); }
         };
         step();
         break;
@@ -881,13 +996,52 @@ class Play extends Phaser.Scene {
 
   // ---------- input & loop ----------
   bindInput(){
-    this.zone.on('pointerdown', (p)=>{ if (this.busy || this.sheetOpen || this.time.now - this.lastStop < 120) return; this.petWalkTo(p.x); });
+    this.zone.on('pointerdown', (p)=>{ if (this.halted || this.busy || this.sheetOpen || this.time.now - this.lastStop < 120) return; this.petWalkTo(p.x); });
     if (!this.input.keyboard) return;
     const kb = this.input.keyboard;
     const key = (k, fn)=>kb.on('keydown-' + k, fn);
     key('F', ()=>this.action('feed')); key('P', ()=>this.action('play')); key('S', ()=>this.action('sleep')); key('B', ()=>this.action('bath'));
     key('C', ()=>{ if (this.sheetOpen) this.closeSheet(); else this.action('closet'); });
     key('X', ()=>this.action('closet')); key('ESC', ()=>this.closeSheet()); key('Z', ()=>this.petTap());
+  }
+  // controller: the hand starts over the pet; A taps what it hovers, B backs out of the sheet, START pauses
+  bindPad(){
+    Hand.attach(this, this.L.homeX, Math.round(this.L.floorY * 0.55));
+    if (!window.PAD) return;
+    const un = [ PAD.on('A', ()=>Hand.tap(this)),
+                 PAD.on('B', ()=>{ if (this.halted) this.setHalted(false); else if (this.sheetOpen) this.closeSheet(); }),
+                 PAD.on('START', ()=>this.setHalted(!this.halted)) ];
+    this.events.once('shutdown', ()=>un.forEach(f=>f()));
+  }
+  // START pause: the clock and every tween freeze; the card swallows taps (and A) until START or B
+  setHalted(on){
+    if (on === this.halted) return;
+    this.halted = on;
+    if (on){
+      this.target = null;
+      if (!this.pauseRoot) this.buildPause();
+      this.pauseRoot.setVisible(true).setAlpha(0);
+      this.tweens.pauseAll(); this.time.paused = true;
+      this.tweens.add({ targets:this.pauseRoot, alpha:1, duration:150 });   // added after pauseAll, so this one tween runs
+      sfx(this, 'switch', 0.5);
+    } else {
+      this.tweens.resumeAll(); this.time.paused = false;
+      const r = this.pauseRoot;
+      this.tweens.add({ targets:r, alpha:0, duration:150, onComplete:()=>r.setVisible(false) });
+      sfx(this, 'click', 0.5);
+    }
+  }
+  buildPause(){
+    const L = this.L, pw = L.deck ? 300 : 420, ph = L.deck ? 150 : 110;
+    const c = this.add.container(0, 0).setDepth(500);
+    const dim = this.add.rectangle(L.W/2, L.H/2, L.W, L.H, 0x0b0a12, 0.62).setInteractive();   // interactive: it swallows every tap under it
+    dim.on('pointerdown', (p, lx, ly, ev)=>{ if (ev) ev.stopPropagation(); this.setHalted(false); });
+    c.add(dim);
+    c.add(panel(this, L.W/2, L.H/2, pw, ph));
+    c.add(panel(this, L.W/2, L.H/2, pw-12, ph-12, 'ui-blue'));
+    c.add(tx(this, L.W/2, L.H/2 - 22, 'PAUSED', L.deck ? 28 : 24, '#ffd93d'));
+    c.add(tx(this, L.W/2, L.H/2 + 18, padMode() ? 'PRESS START OR A TO RESUME' : 'TAP TO RESUME', 12, '#ffffff'));
+    this.pauseRoot = c.setVisible(false);
   }
   tick(){
     let changed = false;
@@ -909,10 +1063,11 @@ class Play extends Phaser.Scene {
     }
   }
   update(time, dtMs){
+    const L = this.L, dt = Math.min(dtMs, 50);
+    Hand.update(this, dt);   // the controller hand keeps moving even while paused, so it can reach RESUME
     if (!this.keys) return;
-    const dt = Math.min(dtMs, 50);
-    if (!this.busy && !this.sheetOpen && (this.keys.left.isDown || this.keys.right.isDown)){
-      this.target = Phaser.Math.Clamp(this.petC.x + (this.keys.left.isDown ? -60 : 60), 70, 320);
+    if (!this.halted && !this.busy && !this.sheetOpen && (this.keys.left.isDown || this.keys.right.isDown)){
+      this.target = Phaser.Math.Clamp(this.petC.x + (this.keys.left.isDown ? -60 : 60), L.walkMin, L.walkMax);
     }
     if (this.target != null && !this.busy && !this.sheetOpen && !this.tricking){
       const dx = this.target - this.petC.x, step = 160 * (dt / 1000);
@@ -922,7 +1077,7 @@ class Play extends Phaser.Scene {
         this.petC.x += dir * step; this.setFace(dir);
         this.walkAcc += dt;
         this.body.y = -Math.abs(Math.sin(this.walkAcc / 90)) * 4;
-        if (this.walkAcc > 260){ this.walkAcc = 0; burst(this, 'px', this.petC.x - dir*30, FLOOR_Y - 2, 2, { tint:0xd8cfc0, speedY:{min:-30,max:-10}, scale:{start:0.5,end:0}, lifespan:300 }); sfx(this, 'step', 0.12); }
+        if (this.walkAcc > 260){ this.walkAcc = 0; burst(this, 'px', this.petC.x - dir*30, L.floorY - 2, 2, { tint:0xd8cfc0, speedY:{min:-30,max:-10}, scale:{start:0.5,end:0}, lifespan:300 }); sfx(this, 'step', 0.12); }
       }
     }
     // flies orbit the pet's head line, each on its own phase and radius
@@ -946,6 +1101,15 @@ if (!window.Phaser){
     scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
     scene: [Preload, Title, Play]
   });
+  // the controller: connect = landscape layout + fullscreen, disconnect = the touch layout again (gamepad.js does the fullscreen asking)
+  if (window.GamepadKit){
+    window.PAD = GamepadKit.create({ container: document.getElementById('game'),
+      onConnect(){ setLandscape(true); }, onDisconnect(){ setLandscape(false); } });
+  }
+  // a fullscreen or orientation change resizes the container under the canvas — tell the scale manager to fit again
+  const refit = ()=>{ try { window.game.scale.refresh(); } catch (e) {} };
+  document.addEventListener('fullscreenchange', refit);
+  window.addEventListener('orientationchange', ()=>setTimeout(refit, 150));
   document.addEventListener('visibilitychange', ()=>{
     if (document.hidden){ save(); }
     else { const p = window.game.scene.getScene('Play'); if (p && p.scene.isActive() && p.refreshOffline) p.refreshOffline(); }

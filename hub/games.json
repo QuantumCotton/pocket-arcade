@@ -1,5 +1,5 @@
 {
- "built": "2026-12-31",
+ "built": "2027-01-01",
  "games": [
   {
    "slug": "steves-pick",
@@ -74,7 +74,7 @@
   {
    "slug": "storm-chaser",
    "title": "Storm Chaser",
-   "maker": "Jim Cantore",
+   "maker": "Jim Cantore - rebuilt by Wozniak",
    "category": "kids",
    "description": "Drive the storm van, read the radar, dodge tornadoes and drop weather probes for big data points!",
    "orientation": "portrait",
